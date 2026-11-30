@@ -14,7 +14,7 @@ The pointer turns into an I-beam over text you can select or type in, and update
 
 - Help > Check for updates no longer says "the installed copy couldn't be moved aside: Access is denied" when the check at launch had already installed the new version in the same window.
 - An update no longer fails with that message while a TraceView window started before an earlier update is still open.
-- The update to 0.16.1 still runs 0.16.0's code, so it may show the message once, but it installs anyway. Restart TraceView to run 0.16.1.
+- The update to 0.16.1 is still made by the older version's code, so it may show the message. If it does, close every TraceView window, then open TraceView and choose Help > Check for updates, which installs 0.16.1 if it isn't already there. Restart TraceView to run it.
 
 ## 0.16.0
 
