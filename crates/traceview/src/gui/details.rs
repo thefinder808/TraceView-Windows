@@ -1,19 +1,30 @@
 //! The details pane under the grid, as in CMTrace: the selected row's fields and
 //! its whole message, which the grid cuts to one line. The row is read on a
 //! background thread like every other read.
+//!
+//! The message wraps where the renderer would wrap it, and each line is drawn
+//! on its own, so a point in the pane can be turned into a place in the text.
+//! That lets the message be selected with the mouse and copied, and scrolled
+//! when it's too long for the pane.
 
 use super::log_view::level_name;
 use super::row_cache::SharedLog;
+use std::ops::Range;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use tv_engine::{encoding, Level};
-use tv_ui::{Align, Canvas, FontRole, Rect, TextStyle, Theme};
+use tv_ui::scrollbar::{self, Press, ScrollState};
+use tv_ui::text_field::run_around;
+use tv_ui::{Align, Canvas, Event, FontRole, MouseButton, Point, Rect, TextStyle, Theme};
 
 pub const PANE_HEIGHT: f32 = 150.0;
 /// Longer messages are cut here. The full row is always in the file.
 const MAX_MESSAGE_CHARS: usize = 64 * 1024;
 const PADDING: f32 = 10.0;
 const LINE_HEIGHT: f32 = 20.0;
+/// Room between the message and its scroll bar.
+const BAR_GAP: f32 = 4.0;
 const LABEL: TextStyle = TextStyle::new(FontRole::Ui, Align::Left);
+const MESSAGE: TextStyle = TextStyle::new(FontRole::Grid, Align::Left);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RowDetail {
@@ -67,12 +78,54 @@ pub struct DetailTarget {
     pub file: Option<String>,
 }
 
+/// What the pane needs its owner to do after handling input.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DetailsResponse {
+    pub redraw: bool,
+    /// It was right-clicked here, so its menu should open.
+    pub menu: Option<Point>,
+}
+
+impl DetailsResponse {
+    const REDRAW: Self = Self {
+        redraw: true,
+        menu: None,
+    };
+}
+
+/// What the mouse is dragging, from a press in the pane.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Drag {
+    /// The end of the selection.
+    Text,
+    /// The scroll bar's thumb, held this far below its top.
+    Thumb { grab: f32 },
+}
+
 #[derive(Default)]
 pub struct Details {
     /// The file and row asked for last.
     requested: Option<(usize, usize)>,
     loading: Option<Receiver<Option<RowDetail>>>,
     shown: Option<RowDetail>,
+    /// Where the message is drawn, from the last arrange.
+    text_area: Rect,
+    /// The message's scroll bar, empty while it fits.
+    track: Rect,
+    line_height: f32,
+    /// Each line of the message as a byte range, and the width and font
+    /// sizes it was wrapped for.
+    lines: Vec<Range<usize>>,
+    wrapped: Option<(f32, f32, f32)>,
+    /// The first line on screen. Part of a line can be scrolled off.
+    top: f32,
+    /// The selection, as byte offsets in the message: where it started, and
+    /// where it ends now.
+    anchor: usize,
+    cursor: usize,
+    drag: Option<Drag>,
+    /// The pane was clicked last, so Ctrl+A and Ctrl+C work on its text.
+    active: bool,
 }
 
 impl Details {
@@ -84,7 +137,7 @@ impl Details {
         }
         self.requested = key;
         let Some(DetailTarget { log, row, file, .. }) = target else {
-            self.shown = None;
+            self.show(None);
             self.loading = None;
             return;
         };
@@ -124,7 +177,7 @@ impl Details {
         };
         match loading.try_recv() {
             Ok(detail) => {
-                self.shown = detail;
+                self.show(detail);
                 self.loading = None;
                 true
             }
@@ -136,22 +189,277 @@ impl Details {
         }
     }
 
+    /// Shows a row's details. The same details read again, as after a
+    /// refresh, keep their selection and scroll position.
+    fn show(&mut self, detail: Option<RowDetail>) {
+        if detail == self.shown {
+            return;
+        }
+        self.shown = detail;
+        self.lines.clear();
+        self.wrapped = None;
+        self.top = 0.0;
+        self.anchor = 0;
+        self.cursor = 0;
+        self.drag = None;
+        self.active = false;
+    }
+
     pub fn shown(&self) -> Option<&RowDetail> {
         self.shown.as_ref()
     }
 
+    fn message(&self) -> &str {
+        self.shown
+            .as_ref()
+            .map_or("", |detail| detail.message.as_str())
+    }
+
+    /// Lays the pane out in `area`, wrapping the message to fit. A message
+    /// too long for the pane gets a scroll bar, and wraps beside it.
+    pub fn arrange(&mut self, canvas: &mut dyn Canvas, area: Rect) {
+        let codes = self.shown.as_ref().map(|detail| detail.codes.len());
+        let (Some(codes), true) = (codes, area.height() > 0.0) else {
+            self.text_area = Rect::default();
+            self.track = Rect::default();
+            return;
+        };
+        let inner = inner(area);
+        let top = inner.top + LINE_HEIGHT + 2.0 + codes as f32 * LINE_HEIGHT + 2.0;
+        let full = Rect::new(inner.left, top.min(inner.bottom), inner.right, inner.bottom);
+        let track = Rect::new(
+            area.right - scrollbar::WIDTH,
+            full.top,
+            area.right,
+            full.bottom,
+        );
+        let beside = Rect::new(
+            full.left,
+            full.top,
+            (track.left - BAR_GAP).max(full.left),
+            full.bottom,
+        );
+        self.line_height = canvas.line_height(FontRole::Grid).max(1.0);
+        let char_width = canvas.char_width(FontRole::Grid);
+        let overflows = |lines: usize, line_height: f32| lines as f32 * line_height > full.height();
+        // Wrapped beside the bar last time, and still too long: it stays.
+        let key = (beside.width(), char_width, self.line_height);
+        let stays_beside =
+            self.wrapped == Some(key) && overflows(self.lines.len(), self.line_height);
+        if stays_beside {
+            (self.text_area, self.track) = (beside, track);
+        } else {
+            self.wrap(canvas, full.width(), char_width);
+            if overflows(self.lines.len(), self.line_height) {
+                self.wrap(canvas, beside.width(), char_width);
+                (self.text_area, self.track) = (beside, track);
+            } else {
+                (self.text_area, self.track) = (full, Rect::default());
+            }
+        }
+        self.scroll_to(self.top);
+    }
+
+    fn wrap(&mut self, canvas: &mut dyn Canvas, width: f32, char_width: f32) {
+        let key = (width, char_width, self.line_height);
+        if self.wrapped != Some(key) {
+            let message = self.shown.as_ref().map_or("", |detail| &detail.message);
+            self.lines = canvas.wrap(message, width, FontRole::Grid);
+            self.wrapped = Some(key);
+        }
+    }
+
+    /// How many lines fit, counting only whole ones.
+    fn visible_lines(&self) -> f32 {
+        (self.text_area.height() / self.line_height)
+            .floor()
+            .max(1.0)
+    }
+
+    fn scroll_state(&self) -> ScrollState {
+        ScrollState {
+            total: self.lines.len() as f64,
+            visible: f64::from(self.text_area.height() / self.line_height),
+            top: f64::from(self.top),
+        }
+    }
+
+    fn scroll_to(&mut self, top: f32) {
+        let max = self.scroll_state().max_top() as f32;
+        self.top = top.clamp(0.0, max);
+    }
+
+    /// The place in the message nearest a point: on the line the point is
+    /// across from, at the character boundary closest to it. Above the first
+    /// line is the start, and below the last is the end.
+    fn position_at(&self, canvas: &mut dyn Canvas, point: Point) -> usize {
+        let message = self.message();
+        let line = (self.top + (point.y - self.text_area.top) / self.line_height).floor();
+        if line < 0.0 {
+            return 0;
+        }
+        let Some(range) = self.lines.get(line as usize) else {
+            return message.len();
+        };
+        let text = &message[range.clone()];
+        let x = point.x - self.text_area.left;
+        let (boundaries, at) = boundary_at(canvas, text, x);
+        let before = boundaries[at];
+        let nearest = match boundaries.get(at + 1) {
+            Some(&after)
+                if canvas.text_width(&text[..after], FontRole::Grid) - x
+                    < x - canvas.text_width(&text[..before], FontRole::Grid) =>
+            {
+                after
+            }
+            _ => before,
+        };
+        range.start + nearest
+    }
+
+    /// The character under a point, for a double-click to select its word.
+    fn char_under(&self, canvas: &mut dyn Canvas, point: Point) -> usize {
+        let line = (self.top + (point.y - self.text_area.top) / self.line_height).floor();
+        let index = (line.max(0.0) as usize).min(self.lines.len().saturating_sub(1));
+        let Some(range) = self.lines.get(index) else {
+            return 0;
+        };
+        let text = &self.message()[range.clone()];
+        let (boundaries, at) = boundary_at(canvas, text, point.x - self.text_area.left);
+        // Past the end of the line is its last character.
+        let at = if at + 1 == boundaries.len() {
+            at.saturating_sub(1)
+        } else {
+            at
+        };
+        range.start + boundaries[at]
+    }
+
+    pub fn selection(&self) -> Range<usize> {
+        self.anchor.min(self.cursor)..self.anchor.max(self.cursor)
+    }
+
+    /// The selected text, with Windows line breaks, if any is selected.
+    pub fn selected_text(&self) -> Option<String> {
+        let selection = self.selection();
+        (!selection.is_empty()).then(|| self.message()[selection].replace('\n', "\r\n"))
+    }
+
+    pub fn select_all(&mut self) {
+        self.anchor = 0;
+        self.cursor = self.message().len();
+        self.active = true;
+    }
+
+    /// Whether the pane was clicked last, so its text takes Ctrl+A and Ctrl+C.
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    /// Whether a drag that started in the pane is going on.
+    pub fn is_dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    /// Ends the pane's turn with the keyboard, and drops its selection, as a
+    /// click elsewhere does. Returns true if that changed anything.
+    pub fn deactivate(&mut self) -> bool {
+        let changed = self.active || self.anchor != self.cursor;
+        self.active = false;
+        self.anchor = self.cursor;
+        self.drag = None;
+        changed
+    }
+
+    /// Where the menu opens from the keyboard: by the start of the message.
+    pub fn menu_point(&self) -> Point {
+        Point::new(
+            self.text_area.left + 40.0,
+            self.text_area.top + self.line_height,
+        )
+    }
+
+    /// Handles the mouse in the pane, and the wheel over it.
+    pub fn handle(&mut self, event: Event, canvas: &mut dyn Canvas) -> DetailsResponse {
+        match event {
+            Event::MouseDown(point, MouseButton::Left, modifiers) => {
+                self.active = true;
+                if self.track.contains(point) {
+                    let page = self.visible_lines();
+                    match scrollbar::press_at(&self.track, &self.scroll_state(), point) {
+                        Press::Thumb { grab } => self.drag = Some(Drag::Thumb { grab }),
+                        Press::Before => self.scroll_to(self.top - page),
+                        Press::After => self.scroll_to(self.top + page),
+                    }
+                } else if self.shown.is_some() {
+                    self.cursor = self.position_at(canvas, point);
+                    if !modifiers.shift {
+                        self.anchor = self.cursor;
+                    }
+                    self.drag = Some(Drag::Text);
+                }
+                DetailsResponse::REDRAW
+            }
+            // A right-click keeps the selection, for the menu's Copy.
+            Event::MouseDown(point, MouseButton::Right, _) => {
+                self.active = true;
+                DetailsResponse {
+                    redraw: true,
+                    menu: Some(point),
+                }
+            }
+            // As in Windows' own text boxes, a double-click selects the word
+            // under the pointer, or the spaces or punctuation it's on.
+            Event::DoubleClick(point, _) if !self.track.contains(point) => {
+                let run = run_around(self.message(), self.char_under(canvas, point));
+                (self.anchor, self.cursor) = (run.start, run.end);
+                self.active = true;
+                self.drag = None;
+                DetailsResponse::REDRAW
+            }
+            Event::MouseMove(point) => match self.drag {
+                Some(Drag::Text) => {
+                    // Dragging past the top or bottom scrolls on, a line at a time.
+                    if point.y < self.text_area.top {
+                        self.scroll_to(self.top - 1.0);
+                    } else if point.y >= self.text_area.bottom {
+                        self.scroll_to(self.top + 1.0);
+                    }
+                    self.cursor = self.position_at(canvas, point);
+                    DetailsResponse::REDRAW
+                }
+                Some(Drag::Thumb { grab }) => {
+                    let top =
+                        scrollbar::drag_position(&self.track, &self.scroll_state(), point.y, grab);
+                    self.scroll_to(top as f32);
+                    DetailsResponse::REDRAW
+                }
+                None => DetailsResponse::default(),
+            },
+            Event::MouseUp(..) => DetailsResponse {
+                redraw: self.drag.take().is_some(),
+                menu: None,
+            },
+            Event::Wheel(rows) => {
+                let before = self.top;
+                self.scroll_to(self.top - rows);
+                DetailsResponse {
+                    redraw: self.top != before,
+                    menu: None,
+                }
+            }
+            _ => DetailsResponse::default(),
+        }
+    }
+
+    /// Draws the pane in `area`, as last arranged.
     pub fn draw(&self, canvas: &mut dyn Canvas, area: Rect, theme: &Theme) {
         canvas.fill_rect(area, theme.panel_background);
         canvas.fill_rect(
             Rect::new(area.left, area.top, area.right, area.top + 1.0),
             theme.border,
         );
-        let inner = Rect::new(
-            area.left + PADDING,
-            area.top + 6.0,
-            area.right - PADDING,
-            area.bottom - 4.0,
-        );
+        let inner = inner(area);
         canvas.push_clip(inner);
         let Some(detail) = &self.shown else {
             canvas.text(
@@ -196,14 +504,87 @@ impl Details {
             );
             top += LINE_HEIGHT;
         }
-        canvas.text_block(
-            &detail.message,
-            Rect::new(inner.left, top + 2.0, inner.right, inner.bottom),
-            FontRole::Grid,
-            theme.primary_text,
-        );
         canvas.pop_clip();
+        self.draw_message(canvas, &detail.message, theme);
     }
+
+    fn draw_message(&self, canvas: &mut dyn Canvas, message: &str, theme: &Theme) {
+        let area = self.text_area;
+        if area.height() <= 0.0 {
+            return;
+        }
+        canvas.push_clip(area);
+        let selection = self.selection();
+        let highlighted = theme.on_highlight(theme.primary_text);
+        let first = self.top.floor() as usize;
+        for (index, range) in self.lines.iter().enumerate().skip(first) {
+            let y = area.top + (index as f32 - self.top) * self.line_height;
+            if y >= area.bottom {
+                break;
+            }
+            let rect = Rect::new(area.left, y, area.right, y + self.line_height);
+            let text = &message[range.clone()];
+            let start = selection.start.clamp(range.start, range.end);
+            let end = selection.end.clamp(range.start, range.end);
+            // A selected line break shows as a little space at the line's end.
+            let breaks = message[range.end..].starts_with('\n');
+            let past_end = breaks && selection.start <= range.end && selection.end > range.end;
+            let selected = (end > start || past_end).then(|| {
+                let left = canvas.text_width(&message[range.start..start], FontRole::Grid);
+                let mut right = canvas.text_width(&message[range.start..end], FontRole::Grid);
+                if past_end {
+                    right += canvas.char_width(FontRole::Grid) / 2.0;
+                }
+                Rect::new(area.left + left, y, area.left + right, y + self.line_height)
+            });
+            if let Some(selected) = selected {
+                canvas.fill_rect(selected, theme.text_selection);
+            }
+            canvas.text(text, rect, MESSAGE, theme.primary_text);
+            // Text on the selection takes its own color where the theme has one.
+            if let Some(selected) = selected.filter(|_| highlighted != theme.primary_text) {
+                canvas.push_clip(selected);
+                canvas.text(text, rect, MESSAGE, highlighted);
+                canvas.pop_clip();
+            }
+        }
+        canvas.pop_clip();
+        if self.track.height() > 0.0 {
+            canvas.fill_rect(self.track, theme.scrollbar_track);
+            let thumb = scrollbar::thumb_rect(&self.track, &self.scroll_state());
+            canvas.fill_rect(thumb, theme.scrollbar_thumb);
+        }
+    }
+}
+
+/// The pane's area inside its padding.
+fn inner(area: Rect) -> Rect {
+    Rect::new(
+        area.left + PADDING,
+        area.top + 6.0,
+        area.right - PADDING,
+        area.bottom - 4.0,
+    )
+}
+
+/// Each character boundary in `text`, and which of them is the last at or
+/// before `x` from the text's start. Found by halving, as widths only grow.
+fn boundary_at(canvas: &mut dyn Canvas, text: &str, x: f32) -> (Vec<usize>, usize) {
+    let boundaries: Vec<usize> = text
+        .char_indices()
+        .map(|(at, _)| at)
+        .chain([text.len()])
+        .collect();
+    let (mut low, mut high) = (0, boundaries.len() - 1);
+    while low < high {
+        let middle = (low + high).div_ceil(2);
+        if canvas.text_width(&text[..boundaries[middle]], FontRole::Grid) <= x {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+    (boundaries, low)
 }
 
 #[cfg(test)]
@@ -213,7 +594,19 @@ mod tests {
     use std::sync::{Arc, RwLock};
     use std::time::{Duration, Instant};
     use tv_engine::LogFile;
-    use tv_ui::recording::RecordingCanvas;
+    use tv_ui::recording::{DrawOp, RecordingCanvas};
+    use tv_ui::Modifiers;
+
+    /// The pane as the tests lay it out: 400 wide, so with the recording
+    /// canvas's 7-wide characters a line holds 54 of them, or 53 beside a
+    /// scroll bar. The message starts 30 down, and 7 of its 15-high lines
+    /// fit whole.
+    const AREA: Rect = Rect::new(0.0, 0.0, 400.0, PANE_HEIGHT);
+    const SHIFT: Modifiers = Modifiers {
+        ctrl: false,
+        shift: true,
+        alt: false,
+    };
 
     fn open(text: &str) -> (tempfile::TempDir, SharedLog) {
         let dir = tempfile::tempdir().unwrap();
@@ -233,6 +626,34 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(5), "never loaded");
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    /// A pane showing a message, laid out in [`AREA`].
+    fn showing(message: &str) -> Details {
+        let mut details = Details::default();
+        details.show(Some(RowDetail {
+            message: message.to_string(),
+            ..RowDetail::default()
+        }));
+        details.arrange(&mut RecordingCanvas::new(), AREA);
+        details
+    }
+
+    /// Where character `column` of message line `line` starts on screen,
+    /// halfway down the line.
+    fn at(details: &Details, line: usize, column: usize) -> Point {
+        Point::new(
+            details.text_area.left + column as f32 * 7.0,
+            details.text_area.top + (line as f32 - details.top + 0.5) * 15.0,
+        )
+    }
+
+    fn send(details: &mut Details, event: Event) -> DetailsResponse {
+        details.handle(event, &mut RecordingCanvas::new())
+    }
+
+    fn press(point: Point) -> Event {
+        Event::MouseDown(point, MouseButton::Left, Modifiers::default())
     }
 
     #[test]
@@ -287,5 +708,229 @@ mod tests {
         );
         assert!(canvas.texts()[0].contains("Select a row"));
         assert!(canvas.clips_balance());
+    }
+
+    #[test]
+    fn the_message_wraps_and_each_line_draws_on_its_own() {
+        let message = format!("{}end\nnext", "word ".repeat(12));
+        let details = showing(&message);
+        assert_eq!(details.lines.len(), 3, "63 characters wrap at 54");
+        assert!(details.track.height() == 0.0, "it fits, so there's no bar");
+        let mut canvas = RecordingCanvas::new();
+        details.draw(&mut canvas, AREA, &Theme::CLASSIC);
+        let texts = canvas.texts();
+        assert!(texts.contains(&"word ".repeat(11).as_str()), "{texts:?}");
+        assert!(texts.contains(&"word end"), "a whole word moves down");
+        assert!(texts.contains(&"next"));
+        assert!(canvas.clips_balance());
+    }
+
+    #[test]
+    fn a_long_message_scrolls_with_the_wheel_and_its_bar() {
+        let message: Vec<String> = (0..40).map(|line| format!("line {line}")).collect();
+        let mut details = showing(&message.join("\n"));
+        assert_eq!(details.lines.len(), 40);
+        assert!(details.track.height() > 0.0, "it doesn't fit");
+        assert_eq!(
+            details.text_area.right,
+            AREA.right - scrollbar::WIDTH - BAR_GAP
+        );
+
+        assert!(send(&mut details, Event::Wheel(-3.0)).redraw);
+        assert_eq!(details.top, 3.0);
+        send(&mut details, Event::Wheel(10.0));
+        assert_eq!(details.top, 0.0, "it stops at the start");
+        assert!(!send(&mut details, Event::Wheel(1.0)).redraw);
+        send(&mut details, Event::Wheel(-1_000.0));
+        let last = details.lines.len() as f32 - details.text_area.height() / 15.0;
+        assert!(
+            (details.top - last).abs() < 0.001,
+            "the last line ends at the bottom"
+        );
+
+        // The bar pages, and its thumb drags.
+        details.top = 0.0;
+        let below_thumb = Point::new(details.track.left + 5.0, details.track.bottom - 2.0);
+        send(&mut details, press(below_thumb));
+        assert_eq!(details.top, 7.0, "a page is the lines that fit whole");
+        details.top = 0.0;
+        let thumb = scrollbar::thumb_rect(&details.track, &details.scroll_state());
+        let grab = Point::new(thumb.left + 2.0, thumb.top + 2.0);
+        send(&mut details, press(grab));
+        assert!(details.is_dragging());
+        let below = Point::new(grab.x, details.track.bottom + 50.0);
+        send(&mut details, Event::MouseMove(below));
+        assert_eq!(details.top, last.round());
+        send(&mut details, Event::MouseUp(grab, MouseButton::Left));
+        assert!(!details.is_dragging());
+        assert!(details.selected_text().is_none(), "the bar selects nothing");
+    }
+
+    #[test]
+    fn dragging_selects_text_to_copy() {
+        let mut details = showing("alpha beta gamma\nsecond line");
+        let at_0_6 = at(&details, 0, 6);
+        send(&mut details, press(at_0_6));
+        assert!(details.is_active());
+        let at_0_10 = at(&details, 0, 10);
+        send(&mut details, Event::MouseMove(at_0_10));
+        assert_eq!(details.selected_text().as_deref(), Some("beta"));
+        // On into the next line, which copies with a Windows line break.
+        let at_1_6 = at(&details, 1, 6);
+        send(&mut details, Event::MouseMove(at_1_6));
+        assert_eq!(
+            details.selected_text().as_deref(),
+            Some("beta gamma\r\nsecond")
+        );
+        let at_1_6 = at(&details, 1, 6);
+        send(&mut details, Event::MouseUp(at_1_6, MouseButton::Left));
+        // Shift and a click moves the end, and past the last line is the end.
+        let at_3_0 = at(&details, 3, 0);
+        send(
+            &mut details,
+            Event::MouseDown(at_3_0, MouseButton::Left, SHIFT),
+        );
+        assert_eq!(
+            details.selected_text().as_deref(),
+            Some("beta gamma\r\nsecond line")
+        );
+        // A click nearer a character's end goes after it.
+        let at_0_4 = at(&details, 0, 4);
+        send(&mut details, press(Point::new(at_0_4.x + 5.0, at_0_4.y)));
+        assert_eq!(details.cursor, 5);
+    }
+
+    #[test]
+    fn a_double_click_selects_a_word_and_select_all_takes_everything() {
+        let mut details = showing("alpha beta-gamma\nnext");
+        let at_0_7 = at(&details, 0, 7);
+        send(
+            &mut details,
+            Event::DoubleClick(at_0_7, Modifiers::default()),
+        );
+        assert_eq!(details.selected_text().as_deref(), Some("beta"));
+        assert!(
+            !details.is_dragging(),
+            "moving a little after it keeps the word"
+        );
+        // Past the end of a line is its last word.
+        let at_1_30 = at(&details, 1, 30);
+        send(
+            &mut details,
+            Event::DoubleClick(at_1_30, Modifiers::default()),
+        );
+        assert_eq!(details.selected_text().as_deref(), Some("next"));
+        details.select_all();
+        assert_eq!(
+            details.selected_text().as_deref(),
+            Some("alpha beta-gamma\r\nnext")
+        );
+        assert!(details.deactivate());
+        assert!(!details.is_active() && details.selected_text().is_none());
+    }
+
+    #[test]
+    fn the_selection_is_drawn_behind_its_text() {
+        let mut details = showing("alpha beta gamma\nnext");
+        let at_0_6 = at(&details, 0, 6);
+        send(&mut details, press(at_0_6));
+        let at_1_2 = at(&details, 1, 2);
+        send(&mut details, Event::MouseMove(at_1_2));
+        let mut canvas = RecordingCanvas::new();
+        let theme = Theme::CLASSIC;
+        details.draw(&mut canvas, AREA, &theme);
+        let highlights: Vec<Rect> = canvas
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                DrawOp::Fill(rect, color) if *color == theme.text_selection => Some(*rect),
+                _ => None,
+            })
+            .collect();
+        let left = details.text_area.left;
+        assert_eq!(highlights.len(), 2);
+        assert_eq!(
+            (highlights[0].left, highlights[0].right),
+            (left + 42.0, left + 112.0 + 3.5),
+            "from beta to the end, and its line break"
+        );
+        assert_eq!(
+            (highlights[1].left, highlights[1].right),
+            (left, left + 14.0)
+        );
+        assert!(canvas.clips_balance());
+    }
+
+    #[test]
+    fn a_new_row_drops_the_selection_and_the_same_one_keeps_it() {
+        let mut details = showing("alpha beta");
+        details.select_all();
+        let same = details.shown.clone();
+        details.show(same);
+        assert!(details.is_active());
+        assert_eq!(details.selected_text().as_deref(), Some("alpha beta"));
+        details.show(Some(RowDetail {
+            message: "other".to_string(),
+            ..RowDetail::default()
+        }));
+        assert!(!details.is_active());
+        assert!(details.selected_text().is_none());
+        assert!(details.lines.is_empty(), "it wraps again");
+    }
+
+    /// Log text is untrusted, so any message, and any clicks on it, must leave
+    /// the selection on character boundaries and never panic.
+    #[test]
+    fn random_messages_and_clicks_stay_on_character_boundaries() {
+        let pool = ['a', 'Z', ' ', '\n', '\t', '-', 'é', '\u{301}', '😀', '中'];
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = move |below: u64| {
+            // xorshift64, seeded so a failure repeats.
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % below.max(1)
+        };
+        for _ in 0..300 {
+            let message: String = (0..next(200))
+                .map(|_| pool[next(pool.len() as u64) as usize])
+                .collect();
+            let mut details = showing(&message);
+            for _ in 0..20 {
+                let point = Point::new(next(440) as f32 - 20.0, next(200) as f32 - 20.0);
+                let event = match next(6) {
+                    0 => press(point),
+                    1 => Event::MouseDown(point, MouseButton::Left, SHIFT),
+                    2 => Event::MouseMove(point),
+                    3 => Event::DoubleClick(point, Modifiers::default()),
+                    4 => Event::Wheel(next(7) as f32 - 3.0),
+                    _ => Event::MouseUp(point, MouseButton::Left),
+                };
+                send(&mut details, event);
+                let selection = details.selection();
+                assert!(message.is_char_boundary(selection.start), "{message:?}");
+                assert!(message.is_char_boundary(selection.end), "{message:?}");
+                let _ = details.selected_text();
+            }
+            for line in &details.lines {
+                assert!(message.is_char_boundary(line.start) && message.is_char_boundary(line.end));
+            }
+            let mut canvas = RecordingCanvas::new();
+            details.draw(&mut canvas, AREA, &Theme::CLASSIC);
+            assert!(canvas.clips_balance());
+        }
+    }
+
+    #[test]
+    fn a_right_click_asks_for_the_menu_and_keeps_the_selection() {
+        let mut details = showing("alpha beta");
+        details.select_all();
+        let point = at(&details, 0, 2);
+        let response = send(
+            &mut details,
+            Event::MouseDown(point, MouseButton::Right, Modifiers::default()),
+        );
+        assert_eq!(response.menu, Some(point));
+        assert_eq!(details.selected_text().as_deref(), Some("alpha beta"));
     }
 }

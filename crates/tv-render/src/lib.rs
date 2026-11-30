@@ -3,6 +3,7 @@
 //! launches in about 60 ms and draws in about 1.5 ms, with no GPU dependency.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use tv_ui::{Align, Canvas, Color, FontRole, Rect, TextStyle};
 use windows::core::BOOL;
 use windows::core::{w, Interface, Result, HSTRING};
@@ -26,12 +27,12 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteFont1, IDWriteFontCollection,
-    IDWriteLocalizedStrings, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
+    IDWriteLocalizedStrings, IDWriteTextFormat, IDWriteTextLayout, DWRITE_FACTORY_TYPE_SHARED,
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
-    DWRITE_MEASURING_MODE, DWRITE_MEASURING_MODE_GDI_CLASSIC, DWRITE_MEASURING_MODE_NATURAL,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
-    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS,
-    DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
+    DWRITE_LINE_METRICS, DWRITE_MEASURING_MODE, DWRITE_MEASURING_MODE_GDI_CLASSIC,
+    DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
+    DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
@@ -797,6 +798,39 @@ impl Canvas for Renderer {
         self.draw_utf16(text, rect, &format, color);
     }
 
+    fn wrap(&mut self, text: &str, width: f32, font: FontRole) -> Vec<Range<usize>> {
+        // If DirectWrite fails, the text is one line.
+        let whole = || std::iter::once(0..text.len()).collect();
+        let Some(format) = self.format(TextStyle::new(font, Align::Left), true) else {
+            return whole();
+        };
+        self.utf16.clear();
+        self.utf16.extend(text.encode_utf16());
+        let Some(layout) = self.layout(&format, width.max(1.0)) else {
+            return whole();
+        };
+        let mut count = 0;
+        // SAFETY: the count and the metrics are locals that outlive the calls.
+        let metrics = unsafe {
+            // The first call only says how many lines there are.
+            let _ = layout.GetLineMetrics(None, &mut count);
+            let mut metrics = vec![DWRITE_LINE_METRICS::default(); count as usize];
+            if layout
+                .GetLineMetrics(Some(&mut metrics), &mut count)
+                .is_err()
+            {
+                return whole();
+            }
+            metrics
+        };
+        byte_lines(
+            text,
+            metrics
+                .iter()
+                .map(|line| (line.length as usize, line.newlineLength as usize)),
+        )
+    }
+
     fn push_clip(&mut self, rect: Rect) {
         // SAFETY: called between BeginDraw and EndDraw. `pop_clip` balances it.
         unsafe {
@@ -850,16 +884,25 @@ impl Renderer {
         let format = self.format(TextStyle::new(font, Align::Left), false)?;
         self.utf16.clear();
         self.utf16.extend(text.encode_utf16());
+        let layout = self.layout(&format, 1_000_000.0)?;
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        // SAFETY: metrics is a local that outlives the call.
+        unsafe { layout.GetMetrics(&mut metrics).ok()? };
+        Some(metrics)
+    }
+
+    /// Lays out the text in `utf16`, `width` wide.
+    fn layout(&self, format: &IDWriteTextFormat, width: f32) -> Option<IDWriteTextLayout> {
         let gdi_classic = self.measuring_mode() == DWRITE_MEASURING_MODE_GDI_CLASSIC;
-        // SAFETY: the text and format outlive the call, and metrics is a local.
+        // SAFETY: the text and format outlive the call.
         unsafe {
             // GDI-style text is drawn with whole-pixel advances, so it's measured
             // that way too. Otherwise text placed after it would overlap it.
-            let layout = if gdi_classic {
+            if gdi_classic {
                 self.write.CreateGdiCompatibleTextLayout(
                     &self.utf16,
-                    &format,
-                    1_000_000.0,
+                    format,
+                    width,
                     1_000.0,
                     self.dpi / 96.0,
                     None,
@@ -867,12 +910,10 @@ impl Renderer {
                 )
             } else {
                 self.write
-                    .CreateTextLayout(&self.utf16, &format, 1_000_000.0, 1_000.0)
-            };
-            let mut metrics = DWRITE_TEXT_METRICS::default();
-            layout.ok()?.GetMetrics(&mut metrics).ok()?;
-            Some(metrics)
+                    .CreateTextLayout(&self.utf16, format, width, 1_000.0)
+            }
         }
+        .ok()
     }
     fn draw_utf16(&mut self, text: &str, rect: Rect, format: &IDWriteTextFormat, color: Color) {
         let mode = self.measuring_mode();
@@ -892,6 +933,34 @@ impl Renderer {
             );
         }
     }
+}
+
+/// DirectWrite's lines, as each one's length and the length of the line break
+/// that ends it, counted in UTF-16 units, as byte ranges of `text` without
+/// their line breaks.
+fn byte_lines(text: &str, lines: impl IntoIterator<Item = (usize, usize)>) -> Vec<Range<usize>> {
+    let mut chars = text.char_indices().peekable();
+    // Moves on by some UTF-16 units, and says which byte that reaches.
+    let mut advance = |mut units: usize| {
+        while units > 0 {
+            let Some((_, character)) = chars.next() else {
+                break;
+            };
+            units = units.saturating_sub(character.len_utf16());
+        }
+        chars.peek().map_or(text.len(), |(at, _)| *at)
+    };
+    let mut ranges = Vec::new();
+    let mut start = 0;
+    for (length, newline) in lines {
+        let end = advance(length.saturating_sub(newline));
+        ranges.push(start..end);
+        start = advance(newline);
+    }
+    if ranges.is_empty() {
+        ranges.push(0..text.len());
+    }
+    ranges
 }
 
 /// The window's current client size, for callers that only have a handle.
@@ -955,6 +1024,74 @@ mod tests {
             (word + rest - whole).abs() < 1.0,
             "{word} + {rest} vs {whole}"
         );
+    }
+
+    #[test]
+    fn lines_from_directwrite_become_byte_ranges() {
+        // An emoji is two UTF-16 units and four bytes. A line's length
+        // includes its line break.
+        let text = "a\u{1F600}b\ncd";
+        assert_eq!(byte_lines(text, [(5, 1), (2, 0)]), [0..6, 7..9]);
+        let empty = byte_lines("", [(0, 0)]);
+        assert_eq!((empty.len(), empty[0].clone()), (1, 0..0));
+        let none = byte_lines("x", []);
+        assert_eq!(
+            (none.len(), none[0].clone()),
+            (1, 0..1),
+            "no lines is one line"
+        );
+    }
+
+    #[test]
+    fn text_wraps_where_directwrite_draws_it() {
+        let mut renderer = Renderer::offscreen(100, 100, 96.0).unwrap();
+        let text = "one two three";
+        let width = renderer.text_width("one two", FontRole::Grid) + 1.0;
+        let lines = renderer.wrap(text, width, FontRole::Grid);
+        let lines: Vec<&str> = lines.into_iter().map(|line| &text[line]).collect();
+        assert_eq!(
+            lines,
+            ["one two ", "three"],
+            "the space stays on the first line"
+        );
+        let lines = renderer.wrap("first\nsecond", 1_000.0, FontRole::Grid);
+        assert_eq!(
+            lines,
+            [0..5, 6..12],
+            "a line break ends a line and isn't in it"
+        );
+    }
+
+    /// Log text is untrusted, so whatever DirectWrite makes of it, every line
+    /// starts and ends on a character boundary, in order.
+    #[test]
+    fn random_text_wraps_on_character_boundaries() {
+        let mut renderer = Renderer::offscreen(100, 100, 96.0).unwrap();
+        let pool = [
+            "a", "Z", " ", "\n", "\r", "\t", "-", "é", "\u{301}", "😀", "中", "\u{200B}",
+        ];
+        let mut state = 0x2545_F491_4F6C_DD1D_u64;
+        let mut next = move |below: u64| {
+            // xorshift64, seeded so a failure repeats.
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % below
+        };
+        for _ in 0..200 {
+            let text: String = (0..next(300))
+                .map(|_| pool[next(pool.len() as u64) as usize])
+                .collect();
+            let width = 20.0 + next(400) as f32;
+            let lines = renderer.wrap(&text, width, FontRole::Grid);
+            let mut last = 0;
+            for line in lines {
+                assert!(line.start >= last && line.start <= line.end, "{text:?}");
+                assert!(text.is_char_boundary(line.start), "{text:?}");
+                assert!(text.is_char_boundary(line.end), "{text:?}");
+                last = line.end;
+            }
+        }
     }
 
     #[test]

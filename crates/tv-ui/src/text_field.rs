@@ -62,6 +62,29 @@ fn char_kind(character: char) -> CharKind {
     }
 }
 
+/// The run of characters of one kind that the character at byte `index` of
+/// `text` is in, which a double-click selects.
+pub fn run_around(text: &str, index: usize) -> std::ops::Range<usize> {
+    let Some(kind) = text[index..].chars().next().map(char_kind) else {
+        return index..index;
+    };
+    let mut start = index;
+    while let Some(before) = text[..start].chars().next_back() {
+        if char_kind(before) != kind {
+            break;
+        }
+        start -= before.len_utf8();
+    }
+    let mut end = index;
+    while let Some(after) = text[end..].chars().next() {
+        if char_kind(after) != kind {
+            break;
+        }
+        end += after.len_utf8();
+    }
+    start..end
+}
+
 impl TextField {
     pub fn text(&self) -> &str {
         &self.text
@@ -301,20 +324,8 @@ impl TextField {
         under
     }
 
-    /// The run of characters of one kind that the character at `index` is in.
     fn run_around(&self, index: usize) -> std::ops::Range<usize> {
-        let Some(kind) = self.char_at(index).map(char_kind) else {
-            return index..index;
-        };
-        let mut start = index;
-        while self.char_before(start).map(char_kind).as_ref() == Some(&kind) {
-            start = self.previous_boundary(start);
-        }
-        let mut end = index;
-        while self.char_at(end).map(char_kind).as_ref() == Some(&kind) {
-            end = self.next_boundary(end);
-        }
-        start..end
+        run_around(&self.text, index)
     }
 
     /// Handles input. Mouse events need the canvas to measure text and the

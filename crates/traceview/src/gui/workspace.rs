@@ -137,6 +137,12 @@ pub mod command {
     /// Run once OK is chosen in the box that [`INSTALL`] shows. It's in no
     /// menu.
     pub const INSTALL_CONFIRMED: u32 = 86;
+    /// Copies only the messages of the selected rows.
+    pub const COPY_MESSAGES: u32 = 87;
+    /// Copy and Select all in the details pane's menu. They're in no other
+    /// menu.
+    pub const COPY_DETAILS: u32 = 88;
+    pub const SELECT_DETAILS: u32 = 89;
     /// Themes from files, in the order they load, from this number on.
     pub const FILE_THEMES: u32 = 100;
     /// Layouts, the built-in ones first, from this number on.
@@ -548,8 +554,9 @@ fn draw_pane(
 /// The menu a right-clicked row opens, with Shift+F10 or the menu key too.
 pub struct RowMenu {
     pub menu: ContextMenu,
-    /// The row it's for, in the file or merged timeline.
-    row: usize,
+    /// The row it's for, in the file or merged timeline. The details pane's
+    /// menu is for its text instead, so it has none.
+    row: Option<usize>,
 }
 
 /// Two logs side by side, as in the Mac app.
@@ -579,6 +586,8 @@ struct CopyResult {
     text: String,
     rows: usize,
     cut_short: bool,
+    /// Only the messages were copied, not the rows.
+    messages: bool,
 }
 
 pub struct Workspace {
@@ -749,6 +758,26 @@ fn copy_rows(
                     column => column.text(&cells),
                 });
             }
+            text.push_str("\r\n");
+        })?;
+    }
+    Ok(text)
+}
+
+/// Builds text of the rows' whole messages, each on its own line, for pasting
+/// a message without its time, level and the rest.
+fn copy_messages(logs: &[SharedLog], rows: &[(usize, usize, usize)]) -> io::Result<String> {
+    let (mut buffer, mut scratch) = (Vec::new(), Vec::new());
+    let mut text = String::new();
+    for (_, source, row) in rows {
+        let log = logs[*source]
+            .read()
+            .map_err(|_| io::Error::other("the log is unavailable"))?;
+        log.read_rows(*row..row + 1, &mut buffer, |_, raw, _| {
+            let fields = log.fields(log.text(raw, &mut scratch));
+            let message = tv_engine::encoding::display(fields.message);
+            // Lines in a message end the Windows way, as the rows between them do.
+            text.push_str(&message.replace("\r\n", "\n").replace('\n', "\r\n"));
             text.push_str("\r\n");
         })?;
     }
@@ -1194,6 +1223,7 @@ impl Workspace {
                 title: "Edit".to_string(),
                 items: vec![
                     MenuItem::command("Copy rows", "Ctrl+C", command::COPY),
+                    item("Copy messages", command::COPY_MESSAGES),
                     MenuItem::command("Select all", "Ctrl+A", command::SELECT_ALL),
                     MenuItem::Separator,
                     item("Find...", command::FIND),
@@ -1554,6 +1584,7 @@ impl Workspace {
         }
         if focus != Focus::Grid {
             if let Some(tab) = self.active_tab_mut() {
+                tab.details.deactivate();
                 match focus {
                     Focus::Filter => tab.filter_field.select_all(),
                     Focus::Find => tab.find_field.select_all(),
@@ -1564,7 +1595,21 @@ impl Workspace {
         commands.redraw();
     }
 
-    fn start_copy(&mut self) {
+    /// Copies the text selected in the details pane, if any is.
+    fn copy_details(&mut self, commands: &mut Commands) -> bool {
+        let text = self
+            .active_tab()
+            .and_then(|tab| tab.details.selected_text());
+        let Some(text) = text else {
+            return false;
+        };
+        commands.push(Command::SetClipboard(text));
+        self.notice = Some("Copied the selected text".to_string());
+        true
+    }
+
+    /// Copies the selected rows, or only their messages, on another thread.
+    fn start_copy(&mut self, messages: bool) {
         let Some(tab) = self.active_tab() else { return };
         let (Some(document), Some(selection)) = (tab.document(), tab.view.selection()) else {
             return;
@@ -1596,10 +1641,16 @@ impl Workspace {
         let waker = self.waker.clone();
         let (sender, result) = channel();
         std::thread::spawn(move || {
-            let copied = copy_rows(&logs, &rows, &columns).map(|text| CopyResult {
+            let copied = if messages {
+                copy_messages(&logs, &rows)
+            } else {
+                copy_rows(&logs, &rows, &columns)
+            };
+            let copied = copied.map(|text| CopyResult {
                 text,
                 rows: count,
                 cut_short: total > count,
+                messages,
             });
             let _ = sender.send(copied);
             waker.wake();
@@ -1720,7 +1771,16 @@ impl Workspace {
                     tab.step_bookmark(id == command::NEXT_BOOKMARK);
                 }
             }
-            command::COPY => self.start_copy(),
+            command::COPY => self.start_copy(false),
+            command::COPY_MESSAGES => self.start_copy(true),
+            command::COPY_DETAILS => {
+                self.copy_details(commands);
+            }
+            command::SELECT_DETAILS => {
+                if let Some(tab) = self.active_tab_mut() {
+                    tab.details.select_all();
+                }
+            }
             command::SELECT_ALL => {
                 if let Some(tab) = self.active_tab_mut() {
                     tab.view.handle(Event::KeyDown(
@@ -2841,17 +2901,50 @@ impl Workspace {
         } else {
             "Add bookmark"
         };
+        // Copying the message comes first, as it's what's wanted most.
+        let several = self
+            .active_tab()
+            .and_then(|tab| tab.view.selection())
+            .is_some_and(|selection| selection.end() > selection.start());
+        let (message, whole) = if several {
+            ("Copy messages", "Copy rows")
+        } else {
+            ("Copy message", "Copy row")
+        };
         let items = vec![
+            MenuItem::command(
+                message,
+                &self.keymap.label_for(command::COPY_MESSAGES),
+                command::COPY_MESSAGES,
+            ),
+            MenuItem::command(whole, "Ctrl+C", command::COPY),
             MenuItem::command(
                 bookmark,
                 &self.keymap.label_for(command::BOOKMARK),
                 command::BOOKMARK,
             ),
-            MenuItem::command("Copy", "Ctrl+C", command::COPY),
         ];
         self.row_menu = Some(RowMenu {
             menu: ContextMenu::new(items, at, from_keyboard),
-            row,
+            row: Some(row),
+        });
+    }
+
+    /// Opens the details pane's menu at a point, to copy or select its text.
+    fn open_details_menu(&mut self, at: Point, from_keyboard: bool) {
+        let selected = self
+            .active_tab()
+            .is_some_and(|tab| !tab.details.selection().is_empty());
+        let items = vec![
+            enabled(
+                MenuItem::command("Copy", "Ctrl+C", command::COPY_DETAILS),
+                selected,
+            ),
+            MenuItem::command("Select all", "Ctrl+A", command::SELECT_DETAILS),
+        ];
+        self.row_menu = Some(RowMenu {
+            menu: ContextMenu::new(items, at, from_keyboard),
+            row: None,
         });
     }
 
@@ -2888,9 +2981,14 @@ impl Workspace {
     }
 
     /// Does what was chosen from a row's menu, for its row.
-    fn row_menu_chose(&mut self, command: Option<u32>, row: usize, commands: &mut Commands) {
+    fn row_menu_chose(
+        &mut self,
+        command: Option<u32>,
+        row: Option<usize>,
+        commands: &mut Commands,
+    ) {
         match command {
-            Some(command::BOOKMARK) => self.toggle_bookmark(Some(row)),
+            Some(command::BOOKMARK) => self.toggle_bookmark(row),
             Some(id) => self.run_command(id, commands),
             None => {}
         }
@@ -3178,6 +3276,9 @@ impl Workspace {
             self.home_event(event, commands);
             return;
         }
+        if self.details_event(event, canvas, commands) {
+            return;
+        }
         if let Event::MouseDown(point, button, _) = event {
             if layout.tabs.contains(point) {
                 let response = self.tab_bar.handle(event);
@@ -3323,12 +3424,99 @@ impl Workspace {
             self.update_cursor(commands);
         }
         if response.copy_selection {
-            self.start_copy();
+            self.start_copy(false);
         }
         if response.redraw || response.columns_changed {
             commands.redraw();
             commands.accessibility_changed();
         }
+    }
+
+    /// Offers an event to the details pane. It takes clicks and the wheel
+    /// over it, and the mouse while a drag that started there goes on. Once
+    /// it's clicked, Ctrl+A, Ctrl+C, Esc and the menu keys are for its text
+    /// too, while arrows and the rest still move about the grid. A click
+    /// anywhere else drops its selection. Returns true if used.
+    fn details_event(
+        &mut self,
+        event: Event,
+        canvas: &mut dyn Canvas,
+        commands: &mut Commands,
+    ) -> bool {
+        let (area, pointer, on_grid) =
+            (self.layout.details, self.pointer, self.focus == Focus::Grid);
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return false;
+        };
+        let ours = match event {
+            Event::MouseDown(point, ..) | Event::DoubleClick(point, _) => area.contains(point),
+            Event::MouseMove(_) | Event::MouseUp(..) => tab.details.is_dragging(),
+            Event::Wheel(_) => area.contains(pointer),
+            _ => false,
+        };
+        if ours {
+            if matches!(event, Event::MouseDown(..) | Event::DoubleClick(..)) {
+                // Typing leaves the boxes, as it does for a click in the grid.
+                self.set_focus(Focus::Grid, commands);
+            }
+            let Some(tab) = self.tabs.get_mut(self.active) else {
+                return false;
+            };
+            let response = tab.details.handle(event, canvas);
+            if let Some(at) = response.menu {
+                self.open_details_menu(at, false);
+                commands.accessibility_changed();
+            }
+            if response.redraw || response.menu.is_some() {
+                commands.redraw();
+            }
+            return true;
+        }
+        if on_grid && tab.details.is_active() {
+            let plain_ctrl =
+                |modifiers: Modifiers| modifiers.ctrl && !modifiers.shift && !modifiers.alt;
+            let used = match event {
+                Event::KeyDown(Key::Char('A'), modifiers) if plain_ctrl(modifiers) => {
+                    tab.details.select_all();
+                    true
+                }
+                // With nothing selected, Ctrl+C copies rows as usual.
+                Event::KeyDown(Key::Char('C'), modifiers) if plain_ctrl(modifiers) => {
+                    self.copy_details(commands)
+                }
+                Event::KeyDown(Key::Escape, _) => {
+                    tab.details.deactivate();
+                    true
+                }
+                Event::KeyDown(Key::Menu, _)
+                | Event::KeyDown(
+                    Key::F(10),
+                    Modifiers {
+                        shift: true,
+                        ctrl: false,
+                        ..
+                    },
+                ) => {
+                    let at = tab.details.menu_point();
+                    self.open_details_menu(at, true);
+                    commands.accessibility_changed();
+                    true
+                }
+                _ => false,
+            };
+            if used {
+                commands.redraw();
+                return true;
+            }
+        }
+        if let Event::MouseDown(..) = event {
+            if let Some(tab) = self.tabs.get_mut(self.active) {
+                if tab.details.deactivate() {
+                    commands.redraw();
+                }
+            }
+        }
+        false
     }
 
     /// Picks up finished background work from every tab.
@@ -3387,11 +3575,17 @@ impl Workspace {
             match copying.try_recv() {
                 Ok(Ok(copied)) => {
                     commands.push(Command::SetClipboard(copied.text));
+                    let noun = match (copied.messages, copied.rows == 1) {
+                        (true, true) => "message",
+                        (true, false) => "messages",
+                        (false, true) => "row",
+                        (false, false) => "rows",
+                    };
                     let rows = with_commas(copied.rows);
                     self.notice = Some(if copied.cut_short {
-                        format!("Copied the first {rows} rows")
+                        format!("Copied the first {rows} {noun}")
                     } else {
-                        format!("Copied {rows} rows")
+                        format!("Copied {rows} {noun}")
                     });
                     self.copying = None;
                 }
@@ -3615,6 +3809,10 @@ impl Workspace {
                     }
                 }
             }
+        }
+        let details = self.layout.details;
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.details.arrange(canvas, details);
         }
         self.line_up();
     }
@@ -3853,6 +4051,11 @@ impl Workspace {
     #[cfg(test)]
     pub fn grid_rect(&self) -> Rect {
         self.layout.grid
+    }
+
+    #[cfg(test)]
+    pub fn details_rect(&self) -> Rect {
+        self.layout.details
     }
 
     pub fn filter_rect(&self) -> Rect {
@@ -4142,6 +4345,26 @@ mod tests {
         assert_eq!(
             copy_rows(&logs, &[(0, 0, 0)], &moved).unwrap(),
             "1\tdisk full\tError\r\n"
+        );
+    }
+
+    #[test]
+    fn copies_whole_messages_without_the_other_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.log");
+        std::fs::write(
+            &path,
+            "<![LOG[first line\r\nsecond line]LOG]!><time=\"10:23:01.442+000\" date=\"04-06-2026\" component=\"PolicyAgent\" context=\"\" type=\"3\" thread=\"5240\" file=\"policy.cpp\">\r\n\
+             <![LOG[done]LOG]!><time=\"10:23:02.000+000\" date=\"04-06-2026\" component=\"PolicyAgent\" context=\"\" type=\"1\" thread=\"5240\" file=\"policy.cpp\">\r\n",
+        )
+        .unwrap();
+        let (log, _) =
+            tv_engine::LogFile::open_with_cache(&path, None, &std::sync::atomic::AtomicU64::new(0))
+                .unwrap();
+        let logs = [std::sync::Arc::new(std::sync::RwLock::new(log))];
+        assert_eq!(
+            copy_messages(&logs, &[(0, 0, 0), (1, 0, 1)]).unwrap(),
+            "first line\r\nsecond line\r\ndone\r\n"
         );
     }
 
@@ -4796,13 +5019,16 @@ mod tests {
             workspace.tabs[0].document().is_some()
         });
         // The log opens at its newest rows, so row 95 is on screen.
-        assert_eq!(right_click(&mut workspace, 95), ["Add bookmark", "Copy"]);
+        assert_eq!(
+            right_click(&mut workspace, 95),
+            ["Copy message", "Copy row", "Add bookmark"]
+        );
         assert_eq!(
             workspace.tabs[0].cursor_file_row(),
             Some(95),
             "the row is selected"
         );
-        choose(&mut workspace, 0);
+        choose(&mut workspace, 2);
         assert!(workspace.row_menu.is_none());
         assert!(workspace.tabs[0].rows().unwrap().bookmarked(95));
         assert_eq!(
@@ -4811,7 +5037,7 @@ mod tests {
         );
 
         // Again, it offers to remove it, and Esc closes it.
-        assert_eq!(right_click(&mut workspace, 95)[0], "Remove bookmark");
+        assert_eq!(right_click(&mut workspace, 95)[2], "Remove bookmark");
         send(&mut workspace, Event::KeyDown(Key::Escape, NONE));
         assert!(workspace.row_menu.is_none());
         assert!(
@@ -4822,19 +5048,135 @@ mod tests {
         // Inside a selection, the selection stays, so Copy copies all of it.
         workspace.tabs[0].view.select(92, false);
         workspace.tabs[0].view.select(96, true);
-        right_click(&mut workspace, 94);
+        assert_eq!(
+            right_click(&mut workspace, 94),
+            ["Copy messages", "Copy rows", "Add bookmark"]
+        );
         assert_eq!(workspace.tabs[0].view.selection(), Some(92..=96));
         choose(&mut workspace, 1);
         settle(&mut workspace, |workspace| {
             workspace.status().contains("Copied 5 rows")
         });
+        right_click(&mut workspace, 94);
+        choose(&mut workspace, 0);
+        settle(&mut workspace, |workspace| {
+            workspace.status().contains("Copied 5 messages")
+        });
 
-        // Shift+F10 opens it for the selected row, ready for Enter.
+        // Shift+F10 opens it for the selected rows, ready for Enter.
         send(&mut workspace, Event::KeyDown(Key::F(10), SHIFT));
         assert!(workspace.row_menu.is_some());
         assert!(!workspace.menu().is_active(), "it isn't the menu bar's F10");
+        workspace.notice = None;
         send(&mut workspace, Event::KeyDown(Key::Enter, NONE));
-        assert!(workspace.tabs[0].rows().unwrap().bookmarked(96));
+        settle(&mut workspace, |workspace| {
+            workspace.status().contains("Copied 5 messages")
+        });
+
+        // Ctrl+Shift+C copies one row's message.
+        workspace.tabs[0].view.select(96, false);
+        send(&mut workspace, Event::KeyDown(Key::Char('C'), CTRL_SHIFT));
+        settle(&mut workspace, |workspace| {
+            workspace.status().contains("Copied 1 message")
+        });
+    }
+
+    /// What an event puts on the clipboard, if anything.
+    fn copied_by(workspace: &mut Workspace, event: Event) -> Option<String> {
+        let mut commands = Commands::default();
+        workspace.event(event, &mut RecordingCanvas::new(), &mut commands);
+        let copied = commands.iter().find_map(|command| match command {
+            Command::SetClipboard(text) => Some(text.clone()),
+            _ => None,
+        });
+        copied
+    }
+
+    #[test]
+    fn the_details_pane_selects_and_copies_its_message() {
+        let (_dir, mut workspace) = opened(100);
+        workspace.tabs[0].select_file_row(5);
+        settle(&mut workspace, |workspace| {
+            workspace.tabs[0]
+                .details
+                .shown()
+                .is_some_and(|detail| detail.message == "message 5")
+        });
+        // With the recording canvas, the message's first line is 30 down
+        // and 10 in, with 7-wide characters.
+        let area = workspace.layout.details;
+        let word = Point::new(area.left + 10.0 + 14.0, area.top + 37.0);
+        send(&mut workspace, Event::DoubleClick(word, NONE));
+        assert!(workspace.tabs[0].details.is_active());
+        let ctrl_c = Event::KeyDown(Key::Char('C'), CTRL);
+        assert_eq!(
+            copied_by(&mut workspace, ctrl_c).as_deref(),
+            Some("message")
+        );
+        assert!(workspace.status().contains("Copied the selected text"));
+        send(&mut workspace, Event::KeyDown(Key::Char('A'), CTRL));
+        assert_eq!(
+            copied_by(&mut workspace, ctrl_c).as_deref(),
+            Some("message 5")
+        );
+        assert_eq!(
+            workspace.tabs[0].view.selection(),
+            Some(5..=5),
+            "Ctrl+A selected the text, not every row"
+        );
+
+        // The wheel over the pane leaves the grid where it is.
+        let top = workspace.tabs[0].view.top_row();
+        send(&mut workspace, Event::MouseMove(word));
+        send(&mut workspace, Event::Wheel(-3.0));
+        assert_eq!(workspace.tabs[0].view.top_row(), top);
+
+        // A right-click offers Copy and Select all.
+        send(&mut workspace, Event::KeyDown(Key::Escape, NONE));
+        assert!(!workspace.tabs[0].details.is_active());
+        send(
+            &mut workspace,
+            Event::MouseDown(word, MouseButton::Right, NONE),
+        );
+        settle(&mut workspace, |_| true);
+        let open = workspace.row_menu.as_ref().expect("the pane's menu opened");
+        let labels: Vec<&str> = open
+            .menu
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::Command { label, enabled, .. } => {
+                    Some(if *enabled { label.as_str() } else { "(off)" })
+                }
+                MenuItem::Separator => None,
+            })
+            .collect();
+        assert_eq!(labels, ["(off)", "Select all"], "nothing to copy yet");
+        choose(&mut workspace, 1);
+        assert_eq!(
+            copied_by(&mut workspace, ctrl_c).as_deref(),
+            Some("message 5")
+        );
+
+        // A click in the grid ends it, and Ctrl+C copies rows again.
+        let grid = workspace.grid_rect();
+        send(
+            &mut workspace,
+            Event::MouseDown(
+                Point::new(grid.left + 50.0, grid.top + 40.0),
+                MouseButton::Left,
+                NONE,
+            ),
+        );
+        assert!(!workspace.tabs[0].details.is_active());
+        assert_eq!(
+            copied_by(&mut workspace, ctrl_c),
+            None,
+            "rows copy in the background"
+        );
+        settle(&mut workspace, |workspace| {
+            workspace.status().contains("Copied 1 row")
+        });
     }
 
     fn retype_theme_box(workspace: &mut Workspace, text: &str) {

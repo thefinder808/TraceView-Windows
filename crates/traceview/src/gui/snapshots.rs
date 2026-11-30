@@ -12,7 +12,7 @@ use tv_platform::{Commands, Waker};
 use tv_render::Renderer;
 use tv_ui::recording::RecordingCanvas;
 use tv_ui::theme::COLOR_TOKENS;
-use tv_ui::{Color, Event, Key, Modifiers, Rect, Theme};
+use tv_ui::{Canvas, Color, Event, Key, Modifiers, Point, Rect, Theme};
 
 const NONE: Modifiers = Modifiers {
     ctrl: false,
@@ -439,7 +439,7 @@ fn a_right_clicked_row_shows_its_menu() {
     let first = menu.item_rect(0).unwrap();
     assert!(
         frame.has_ink(first, theme.panel_background),
-        "Add bookmark drew"
+        "Copy message drew"
     );
     assert_eq!(
         frame.row_color(&workspace, 4),
@@ -786,6 +786,72 @@ fn long_rows_scroll_sideways_beside_the_row_numbers() {
             "text ran beside row {row}'s number"
         );
     }
+}
+
+#[test]
+fn the_details_pane_wraps_scrolls_and_selects_its_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("setupact.log");
+    let words: Vec<String> = (0..300).map(|word| format!("word{word}")).collect();
+    let text = format!(
+        "<![LOG[Setup {}]LOG]!><time=\"10:00:00.000+000\" date=\"04-06-2026\" component=\"MOUPG\" context=\"\" type=\"1\" thread=\"4128\" file=\"a.cpp\">\r\n",
+        words.join(" ")
+    );
+    std::fs::write(&path, text).unwrap();
+    let mut workspace = Workspace::new(Waker::detached(), 0, false);
+    workspace.theme_choice = ThemeChoice::Fixed(&Theme::CLASSIC);
+    workspace.open_paths(vec![path]);
+    render(&mut workspace, "details-start", 96.0, |workspace| {
+        workspace.tabs[0].document().is_some()
+    });
+    workspace.tabs[0].select_file_row(0);
+    render(&mut workspace, "details-shown", 96.0, |workspace| {
+        workspace.tabs[0].details.shown().is_some()
+    });
+
+    // Events measure text with the same fonts the frame was drawn with.
+    let mut measure = Renderer::offscreen(100, 100, 96.0).unwrap();
+    measure.set_fonts(workspace.fonts());
+    let line = measure.line_height(tv_ui::FontRole::Grid);
+    let pane = workspace.details_rect();
+    // The message starts below the summary line, 30 down and 10 in.
+    let first = Point::new(pane.left + 13.0, pane.top + 30.0 + line / 2.0);
+    workspace.event(
+        Event::DoubleClick(first, NONE),
+        &mut measure,
+        &mut Commands::default(),
+    );
+    assert_eq!(
+        workspace.tabs[0].details.selected_text().as_deref(),
+        Some("Setup")
+    );
+    let frame = render(&mut workspace, "details-selected", 96.0, |_| true);
+    let theme = workspace.theme();
+
+    // The word is highlighted, and the text after it isn't.
+    let strip = |x: f32| {
+        (0..line as u32)
+            .map(|y| frame.at(x, pane.top + 30.0 + y as f32))
+            .collect::<Vec<Color>>()
+    };
+    assert!(strip(pane.left + 12.0).contains(&theme.text_selection));
+    let after = measure.text_width("Setup word0 ", tv_ui::FontRole::Grid);
+    assert!(!strip(pane.left + 10.0 + after).contains(&theme.text_selection));
+    // The message is too long for the pane, so a scroll bar shows beside it,
+    // with its thumb at the top.
+    let bar = pane.right - 7.0;
+    assert_eq!(frame.at(bar, pane.top + 32.0), theme.scrollbar_thumb);
+    assert_eq!(frame.at(bar, pane.bottom - 8.0), theme.scrollbar_track);
+    // Lines wrap before the bar, so no text runs under it.
+    assert!(!frame.has_ink(
+        Rect::new(
+            pane.right - 18.0,
+            pane.top + 30.0,
+            pane.right - 15.0,
+            pane.bottom - 4.0
+        ),
+        theme.panel_background
+    ));
 }
 
 #[test]

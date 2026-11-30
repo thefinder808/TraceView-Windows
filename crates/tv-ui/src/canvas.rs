@@ -2,6 +2,7 @@
 //! which keeps the choice of renderer reversible.
 
 use crate::geometry::{Color, Rect};
+use std::ops::Range;
 
 /// Which of the theme's fonts to use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -45,4 +46,8 @@ pub trait Canvas {
     fn text_width(&mut self, text: &str, font: FontRole) -> f32;
     /// Draws text wrapped to `rect`'s width, from its top, clipped to it.
     fn text_block(&mut self, text: &str, rect: Rect, font: FontRole, color: Color);
+    /// Where text wraps when drawn `width` wide, as `text_block` wraps it:
+    /// each line's byte range, without the line break that ends it. Spaces
+    /// at a line's end stay on that line.
+    fn wrap(&mut self, text: &str, width: f32, font: FontRole) -> Vec<Range<usize>>;
 }
