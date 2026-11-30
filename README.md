@@ -313,7 +313,7 @@ pwsh -File scripts/check-gui.ps1
 
 ### Releases
 
-A `v*` tag builds, signs and drafts a release, as [docs/RELEASING.md](docs/RELEASING.md) describes. `pwsh -File scripts/build-release.ps1` makes the same zips locally, unsigned. Changes are listed in [CHANGELOG.md](CHANGELOG.md), and [SECURITY.md](SECURITY.md) says how to report a vulnerability.
+A `v*` tag builds a release, then signs and publishes it once the owner approves, as [docs/RELEASING.md](docs/RELEASING.md) describes. `pwsh -File scripts/build-release.ps1` makes the same zips locally, unsigned. Changes are listed in [CHANGELOG.md](CHANGELOG.md), and [SECURITY.md](SECURITY.md) says how to report a vulnerability.
 
 ## Support
 

@@ -1,9 +1,9 @@
 name: Release
 
 # Pushing a tag like v0.9.0 tests and builds TraceView for x64 and ARM64,
-# signs both EXEs with Azure Artifact Signing, and creates a draft GitHub
-# release, which is published by hand after checking it. How to set up the
-# signing side is in docs/RELEASING.md.
+# then, once the owner approves the release environment, signs both EXEs
+# with Azure Artifact Signing and publishes the GitHub release as the latest.
+# How to set up the signing side is in docs/RELEASING.md.
 on:
   push:
     tags: ["v*"]
@@ -44,7 +44,7 @@ jobs:
     # deploy to it.
     environment: release
     permissions:
-      contents: write # create the draft release
+      contents: write # publish the release
       id-token: write # sign in to Azure with OpenID Connect, with no stored secret
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -101,7 +101,7 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: pwsh -File scripts/build-release.ps1 -PackageOnly -RequireSigned -Tag $env:TAG
-      - name: Create a draft release
+      - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
@@ -111,9 +111,12 @@ jobs:
           # Only these are downloads: the zips, each signed EXE on its own for
           # auto-updates, and their checksums. The notes come from CHANGELOG.md.
           $files = @(Get-ChildItem dist -File | Where-Object { $_.Extension -in '.zip', '.exe' -or $_.Name -eq 'SHA256SUMS.txt' } | ForEach-Object FullName)
-          # A full release, even before 1.0, so it shows on the repository's front
-          # page as the latest. Pre-releases are left out there. The README and
-          # the notes say TraceView is a beta.
-          $options = @('--draft', '--verify-tag', '--notes-file', 'dist/release-notes.md', '--title', "TraceView $version")
+          # Published as the latest straight away, as approving the run is the
+          # check: installed copies take it within a day. gh uploads every file
+          # to a draft before publishing it, so the latest release is never
+          # missing one, and a failed upload publishes nothing. A full release, even
+          # before 1.0, so it shows on the repository's front page, which leaves
+          # pre-releases out. The README and the notes say TraceView is a beta.
+          $options = @('--latest', '--verify-tag', '--notes-file', 'dist/release-notes.md', '--title', "TraceView $version")
           gh release create $env:TAG @files @options --repo $env:REPO
-          if ($LASTEXITCODE -ne 0) { throw 'Creating the draft release failed' }
+          if ($LASTEXITCODE -ne 0) { throw 'Publishing the release failed' }
