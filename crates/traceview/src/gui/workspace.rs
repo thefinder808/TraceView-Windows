@@ -677,6 +677,9 @@ pub struct Workspace {
     pointer: Point,
     /// The pointer shape last asked for.
     cursor: Cursor,
+    /// Whether the left button went down on text, so the I-beam stays while
+    /// it drags a selection past the text's edge.
+    text_press: bool,
     pub show_chips: bool,
     pub show_histogram: bool,
     /// The start page, and the folder it lists, if one.
@@ -876,6 +879,7 @@ impl Workspace {
             sidebar: Sidebar::new(sidebar::DEFAULT_WIDTH, &waker),
             pointer: Point::default(),
             cursor: Cursor::Arrow,
+            text_press: false,
             show_chips: true,
             show_histogram: true,
             home: Home::default(),
@@ -2477,7 +2481,6 @@ impl Workspace {
             return false;
         }
         let response = self.sidebar.handle(event);
-        self.update_cursor(commands);
         if let Event::MouseDown(point, MouseButton::Left, _) = event {
             if consumed && !self.sidebar.is_dragging() && self.sidebar.list.contains(point) {
                 self.set_focus(Focus::Sidebar, commands);
@@ -2496,8 +2499,53 @@ impl Workspace {
         consumed
     }
 
-    /// Shows the resize cursor over either divider, and over a column's edge.
+    /// Shows the pointer's shape for where it is.
     fn update_cursor(&mut self, commands: &mut Commands) {
+        let cursor = self.pointer_shape(self.pointer);
+        if cursor != self.cursor {
+            self.cursor = cursor;
+            commands.push(Command::SetCursor(cursor));
+        }
+    }
+
+    /// While a floating panel is open, it takes all input, so only its text
+    /// box shows the I-beam: its rectangle, or an empty one for a panel
+    /// without a box.
+    fn floating_field(&self) -> Option<Rect> {
+        if self.shortcut_panel.is_some()
+            || self.columns_panel.is_some()
+            || self.fonts_panel.is_some()
+        {
+            return Some(Rect::default());
+        }
+        [
+            self.rules_panel.as_ref().map(|panel| panel.field_rect()),
+            self.formats_panel.as_ref().map(|panel| panel.field_rect()),
+            self.themes_panel.as_ref().map(|panel| panel.field_rect()),
+            self.lookup.as_ref().map(|panel| panel.field_rect()),
+            self.palette
+                .as_ref()
+                .map(|palette| palette.palette.field_rect()),
+        ]
+        .into_iter()
+        .flatten()
+        .next()
+    }
+
+    /// The pointer's shape at a point: the resize arrows over either divider
+    /// and a column's edge, the I-beam over text that can be selected or
+    /// typed in, and the arrow everywhere else, menus included.
+    fn pointer_shape(&self, point: Point) -> Cursor {
+        let text = |over: bool| if over { Cursor::Text } else { Cursor::Arrow };
+        if self.row_menu.is_some() || self.menu.open_menu().is_some() {
+            return Cursor::Arrow;
+        }
+        if let Some(field) = self.floating_field() {
+            return text(self.text_press || field.contains(point));
+        }
+        if self.text_press {
+            return Cursor::Text;
+        }
         let resize = (self.show_sidebar && self.sidebar.shows_resize_cursor())
             || self
                 .split
@@ -2505,16 +2553,37 @@ impl Workspace {
                 .is_some_and(|split| split.splitter.shows_resize_cursor())
             || self
                 .active_tab()
-                .is_some_and(|tab| tab.view.shows_resize_cursor(self.pointer));
-        let cursor = if resize {
-            Cursor::ResizeColumns
-        } else {
-            Cursor::Arrow
-        };
-        if cursor != self.cursor {
-            self.cursor = cursor;
-            commands.push(Command::SetCursor(cursor));
+                .is_some_and(|tab| tab.view.shows_resize_cursor(point));
+        if resize {
+            return Cursor::ResizeColumns;
         }
+        if self.home_shown()
+            || self
+                .history
+                .as_ref()
+                .is_some_and(|open| open.list.contains(point))
+        {
+            return Cursor::Arrow;
+        }
+        // The boxes' text, but not their ▾ and ×.
+        let layout = &self.layout;
+        let mut boxes = vec![
+            (layout.filter, layout.filter_history, layout.filter_clear),
+            (layout.find, layout.find_history, layout.find_clear),
+        ];
+        if let Some(other) = &layout.other {
+            boxes.push((other.filter, other.filter_history, other.filter_clear));
+            boxes.push((other.find, other.find_history, other.find_clear));
+        }
+        let on_box = boxes.into_iter().any(|(field, history, clear)| {
+            field.contains(point) && !history.contains(point) && !clear.contains(point)
+        });
+        let on_details = self.show_details
+            && layout.details.contains(point)
+            && self
+                .active_tab()
+                .is_some_and(|tab| tab.document().is_some() && tab.details.on_text(point));
+        text(on_box || on_details)
     }
 
     /// Offers an event to the split view. Dragging the divider resizes the
@@ -2540,7 +2609,6 @@ impl Workspace {
             if response.redraw {
                 commands.redraw();
             }
-            self.update_cursor(commands);
             if dragging || matches!(event, Event::MouseDown(..)) {
                 return true;
             }
@@ -3337,8 +3405,36 @@ impl Workspace {
         }
     }
 
-    /// Routes input to the menu, a shortcut, the tab bar, a text field or the grid.
+    /// Handles input, then shows the pointer's shape for where the mouse is.
     pub fn event(&mut self, event: Event, canvas: &mut dyn Canvas, commands: &mut Commands) {
+        let mouse = match event {
+            Event::MouseMove(point) => {
+                self.pointer = point;
+                true
+            }
+            Event::MouseDown(point, button, _) => {
+                if button == MouseButton::Left {
+                    self.text_press = self.pointer_shape(point) == Cursor::Text;
+                }
+                true
+            }
+            Event::MouseUp(_, button) => {
+                if button == MouseButton::Left {
+                    self.text_press = false;
+                }
+                true
+            }
+            Event::DoubleClick(..) => true,
+            _ => false,
+        };
+        self.route(event, canvas, commands);
+        if mouse {
+            self.update_cursor(commands);
+        }
+    }
+
+    /// Routes input to the menu, a shortcut, the tab bar, a text field or the grid.
+    fn route(&mut self, event: Event, canvas: &mut dyn Canvas, commands: &mut Commands) {
         if self.row_menu.is_some() {
             self.row_menu_event(event, commands);
             return;
@@ -3425,9 +3521,6 @@ impl Workspace {
                 self.set_focus(next, commands);
                 return;
             }
-        }
-        if let Event::MouseMove(point) = event {
-            self.pointer = point;
         }
         if self.history_event(event, commands) {
             return;
@@ -3541,8 +3634,6 @@ impl Workspace {
                 self.button_hover = button_hover;
                 commands.redraw();
             }
-            // Whatever has focus, a column's edge shows the resize pointer.
-            self.update_cursor(commands);
         }
 
         let focus = self.focus;
@@ -3590,9 +3681,6 @@ impl Workspace {
         }
         if let Some((row, at, from_keyboard)) = row_menu {
             self.open_row_menu(row, at, from_keyboard);
-        }
-        if matches!(event, Event::MouseMove(_) | Event::MouseUp(..)) {
-            self.update_cursor(commands);
         }
         if response.copy_selection {
             self.start_copy(false);
@@ -7518,5 +7606,75 @@ mod tests {
             Event::MouseDown(Point::new(2.0, SIZE.1 - 2.0), MouseButton::Left, NONE),
         );
         assert!(workspace.lookup.is_none());
+    }
+
+    /// The pointer's shape once the mouse moves to a point.
+    fn pointer_at(workspace: &mut Workspace, point: Point) -> Cursor {
+        send(workspace, Event::MouseMove(point));
+        workspace.cursor
+    }
+
+    #[test]
+    fn text_shows_the_i_beam_and_everything_else_the_arrow() {
+        let (_dir, mut workspace) = opened(100);
+        workspace.tabs[0].select_file_row(5);
+        settle(&mut workspace, |workspace| {
+            workspace.tabs[0].details.shown().is_some()
+        });
+        let layout = workspace.layout;
+        let middle = |rect: Rect| (rect.top + rect.bottom) / 2.0;
+
+        // The boxes' text, but not their ▾.
+        let filter = Point::new(layout.filter.left + 20.0, middle(layout.filter));
+        assert_eq!(pointer_at(&mut workspace, filter), Cursor::Text);
+        let find = Point::new(layout.find.left + 20.0, middle(layout.find));
+        assert_eq!(pointer_at(&mut workspace, find), Cursor::Text);
+        let history = Point::new(layout.filter_history.left + 5.0, middle(layout.filter));
+        assert_eq!(pointer_at(&mut workspace, history), Cursor::Arrow);
+
+        // The rows, which are picked whole.
+        let row = Point::new(layout.grid.left + 15.0, middle(layout.grid));
+        assert_eq!(pointer_at(&mut workspace, row), Cursor::Arrow);
+
+        // The details pane's message, but not the lines above it. With the
+        // recording canvas, the message's first line is 30 down.
+        let message = Point::new(layout.details.left + 24.0, layout.details.top + 37.0);
+        assert_eq!(pointer_at(&mut workspace, message), Cursor::Text);
+        let above = Point::new(message.x, layout.details.top + 5.0);
+        assert_eq!(pointer_at(&mut workspace, above), Cursor::Arrow);
+
+        // A selection dragged past the text keeps the I-beam until it's let go.
+        pointer_at(&mut workspace, message);
+        send(
+            &mut workspace,
+            Event::MouseDown(message, MouseButton::Left, NONE),
+        );
+        assert_eq!(pointer_at(&mut workspace, row), Cursor::Text);
+        send(&mut workspace, Event::MouseUp(row, MouseButton::Left));
+        assert_eq!(workspace.cursor, Cursor::Arrow);
+
+        // A menu over the text shows the arrow.
+        pointer_at(&mut workspace, message);
+        send(
+            &mut workspace,
+            Event::MouseDown(message, MouseButton::Right, NONE),
+        );
+        assert!(workspace.row_menu.is_some());
+        assert_eq!(workspace.cursor, Cursor::Arrow);
+        send(&mut workspace, Event::KeyDown(Key::Escape, NONE));
+        assert!(workspace.row_menu.is_none());
+
+        // While the palette is open, only its box shows the I-beam.
+        workspace.run_command(command::PALETTE, &mut Commands::default());
+        workspace.draw(
+            &mut RecordingCanvas::new(),
+            SIZE,
+            1.0,
+            &mut Commands::default(),
+        );
+        let field = workspace.palette.as_ref().unwrap().palette.field_rect();
+        let typed = Point::new(field.left + 20.0, middle(field));
+        assert_eq!(pointer_at(&mut workspace, typed), Cursor::Text);
+        assert_eq!(pointer_at(&mut workspace, message), Cursor::Arrow);
     }
 }

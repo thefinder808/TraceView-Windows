@@ -361,6 +361,12 @@ impl Details {
         self.drag.is_some()
     }
 
+    /// Whether a point is on the message, whose text can be selected. The
+    /// lines above it and the scroll bar aren't.
+    pub fn on_text(&self, point: Point) -> bool {
+        self.text_area.contains(point)
+    }
+
     /// Ends the pane's turn with the keyboard, and drops its selection, as a
     /// click elsewhere does. Returns true if that changed anything.
     pub fn deactivate(&mut self) -> bool {
