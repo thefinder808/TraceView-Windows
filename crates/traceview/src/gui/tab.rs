@@ -5,6 +5,7 @@
 //! grid sees a single list of rows. A merged tab keeps the rows of every file in
 //! time order, and each of its rows stands for a row in one of the files.
 
+use super::alerts::{Alert, Watch};
 use super::columns::LogKind;
 use super::details::{DetailTarget, Details};
 use super::export::Export;
@@ -360,6 +361,10 @@ pub struct Tab {
     /// Keep the newest rows in view as they arrive. True while the view is at
     /// the bottom, which is where a log opens.
     pub following: bool,
+    /// What new rows are watched for, to alert the person when one matches.
+    pub watch: Option<Watch>,
+    /// New matches to tell the person about, once the window picks them up.
+    alert: Option<Alert>,
 }
 
 impl Tab {
@@ -411,6 +416,8 @@ impl Tab {
             overview: Overview::default(),
             chip: None,
             following: true,
+            watch: None,
+            alert: None,
         }
     }
 
@@ -710,11 +717,79 @@ impl Tab {
                 }
             }
         }
+        if let (Some(watch), Content::Ready(document)) = (&mut self.watch, &self.content) {
+            let polled = watch.poll(
+                |row| document.locate(row),
+                |source| {
+                    document
+                        .sources
+                        .get(source)
+                        .map(|source| source.log.clone())
+                },
+                waker,
+            );
+            match polled {
+                Ok(None) => {}
+                Ok(Some(alert)) => {
+                    self.alert = Some(alert);
+                    changed = true;
+                }
+                Err(error) => {
+                    self.message = Some(error);
+                    changed = true;
+                }
+            }
+        }
         changed
+    }
+
+    /// Watches for new rows matching `text`, in the filter box's syntax. Rows
+    /// there now don't count.
+    pub fn start_watch(&mut self, text: &str, waker: &Waker) -> Result<(), String> {
+        let document = self.document().ok_or("The log isn't open yet")?;
+        let rows = document
+            .sources
+            .iter()
+            .map(|source| source.log.read().map_or(0, |log| log.rows()))
+            .collect();
+        self.watch = Some(Watch::start(text, document.target(), rows, waker)?);
+        self.alert = None;
+        Ok(())
+    }
+
+    pub fn stop_watch(&mut self) {
+        self.watch = None;
+        self.alert = None;
+    }
+
+    /// New matches of the watch, once, for the window to tell the person.
+    pub fn take_alert(&mut self) -> Option<Alert> {
+        self.alert.take()
+    }
+
+    /// Selects a row of one of the tab's files, wherever it is in the tab.
+    pub fn select_source_row(&mut self, source: usize, row: usize) {
+        let Some(document) = self.document() else {
+            return;
+        };
+        let position = match &document.order {
+            None => Some(row),
+            Some(order) => order.iter().position(|merged| {
+                usize::from(merged.source) == source && merged.row as usize == row
+            }),
+        };
+        if let Some(position) = position {
+            self.select_file_row(position);
+        }
     }
 
     /// Brings everything up to date after live tail changed one of the files.
     fn log_changed(&mut self, source: usize, applied: Applied, waker: &Waker) {
+        if applied.change == Change::Reset {
+            if let Some(watch) = &mut self.watch {
+                watch.replaced(source);
+            }
+        }
         let first = match applied.change {
             Change::Unchanged => return,
             // The last row may have grown, so it's read again too.
@@ -746,6 +821,7 @@ impl Tab {
             for matches in [&mut self.filter, &mut self.next_filter, &mut self.find]
                 .into_iter()
                 .flatten()
+                .chain(self.watch.as_mut().map(Watch::matches_mut))
             {
                 matches.restart(target.clone(), true, waker);
             }
@@ -757,6 +833,7 @@ impl Tab {
             for matches in [&mut self.filter, &mut self.next_filter, &mut self.find]
                 .into_iter()
                 .flatten()
+                .chain(self.watch.as_mut().map(Watch::matches_mut))
             {
                 matches.changed_from(first, waker);
             }
@@ -795,6 +872,7 @@ impl Tab {
         for matches in [&mut self.filter, &mut self.next_filter, &mut self.find]
             .into_iter()
             .flatten()
+            .chain(self.watch.as_mut().map(Watch::matches_mut))
         {
             matches.restart(target.clone(), false, waker);
         }
@@ -1154,6 +1232,16 @@ impl Tab {
             parts.push("Paused".to_string());
         } else if self.following {
             parts.push("Following".to_string());
+        }
+        if let Some(watch) = &self.watch {
+            parts.push(match watch.found {
+                0 => format!("Watching for \"{}\"", watch.text),
+                found => format!(
+                    "Watching for \"{}\": {} new",
+                    watch.text,
+                    with_commas(found)
+                ),
+            });
         }
         if let Some(message) = &self.message {
             parts.push(message.clone());

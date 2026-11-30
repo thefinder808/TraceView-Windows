@@ -17,7 +17,7 @@ It's one signed EXE with nothing to install, so it can be copied to a USB stick 
 - **Built for AI agents:** a command line that summarizes and searches logs in short lines or JSON, so agents read only what matters, and `traceview setup` to get Claude Code, Codex, the ChatGPT app and GitHub Copilot using it.
 - **CMTrace's habits:** severity colors, live tail, find, filter, Error Lookup on Ctrl+L, tabs, merging logs into one timeline, and the Classic theme.
 - **Reads the logs admins open:** ConfigMgr client and site server logs, Intune's, CBS, DISM and setup logs, Windows Update's `WindowsUpdate.log` and `ReportingEvents.log`, Windows Installer, WiX and Visual Studio installers, Office Click-to-Run, PowerShell transcripts, `setupapi`, IIS, Windows Firewall, Group Policy's `gpsvc.log`, `netlogon.log`, winget's and syslog, with times, levels and components in their columns. Any other format can be taught in Tools > Log formats.
-- **TraceView's own:** severity chips, the event histogram, a sidebar of nearby and Windows logs, bookmarks, filter presets, split view, a command palette and five themes.
+- **TraceView's own:** severity chips, the event histogram, a sidebar of nearby and Windows logs, bookmarks, filter presets, split view, a command palette and five themes. Edit > Watch for matches... tells you with a Windows notification when a new row matches, as in `exit code`, while you work in another window.
 - **Yours to change:** highlight rules, columns, fonts, keyboard shortcuts, custom log formats, theme files and named layouts. All of it is plain text that loads as it's edited.
 - **Accessible:** screen readers get every control through UI Automation, everything works from the keyboard, and Windows contrast themes are followed.
 
@@ -265,6 +265,7 @@ It only writes:
 - registry entries under `HKEY_CURRENT_USER` that let it open `.log`, `.lo_` and `.evtx` files, only if you install it or choose Tools > Use TraceView for .log files;
 - a copy of itself in `%LOCALAPPDATA%\Programs\TraceView`, a Start menu shortcut in `%APPDATA%\Microsoft\Windows\Start Menu\Programs`, and that folder on your PATH, only if you install it or set it up for AI agents, which also writes a skill file for each AI agent found. Updates replace that copy, keeping the one before as `traceview.exe.old` until the next launch;
 - `%LOCALAPPDATA%\TraceView\update-checked`, an empty file whose time says when it last checked for updates;
+- nothing for watching a log, but Windows keeps the notifications it shows, with the matching row's text, in its notification history until they're cleared;
 - a temporary text copy of each event log it reads, in `%TEMP%\TraceView`. The viewer deletes it when its tab closes. The command line deletes it as soon as it's open, which Windows finishes when the command ends. One left by a crash is cleared a day later.
 
 ## Removing it

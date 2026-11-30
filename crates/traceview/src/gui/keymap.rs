@@ -164,6 +164,7 @@ pub fn commands() -> Vec<(u32, String, &'static str)> {
         (command::FILTER, "filter", "Ctrl+Shift+F"),
         (command::CLEAR_FILTER, "clear_filter", ""),
         (command::SAVE_PRESET, "save_preset", ""),
+        (command::WATCH, "watch", ""),
         (command::PALETTE, "palette", "Ctrl+K"),
         (command::SIDEBAR, "sidebar", "Ctrl+B"),
         (command::SPLIT, "split", "Ctrl+\\"),

@@ -150,6 +150,8 @@ pub mod command {
     /// Pin or unpin, and Remove from history, in a search's menu.
     pub const PIN_SEARCH: u32 = 92;
     pub const REMOVE_SEARCH: u32 = 93;
+    /// Watches the tab for new matching rows, or stops.
+    pub const WATCH: u32 = 94;
     /// Themes from files, in the order they load, from this number on.
     pub const FILE_THEMES: u32 = 100;
     /// Layouts, the built-in ones first, from this number on.
@@ -704,6 +706,9 @@ pub struct Workspace {
     pub row_menu: Option<RowMenu>,
     /// A box's history list, while it's open.
     pub history: Option<OpenHistory>,
+    /// The tab, file and row of the last alert, to come back to when its
+    /// notification is chosen.
+    last_alert: Option<(Vec<PathBuf>, usize, usize)>,
     /// The EXE this Windows user has registered to open `.log` files, if any.
     pub file_types: Option<PathBuf>,
     /// The Windows contrast theme, as a theme, while one is on.
@@ -905,6 +910,7 @@ impl Workspace {
             keys_query: String::new(),
             row_menu: None,
             history: None,
+            last_alert: None,
             file_types: None,
             contrast: None,
             settings: Settings::default(),
@@ -1280,6 +1286,7 @@ impl Workspace {
         let theme = self.theme_choice;
         let now = self.current_layout("");
         let paused = self.active_tab().is_some_and(Tab::is_paused);
+        let watching = self.active_tab().is_some_and(|tab| tab.watch.is_some());
         // Shortcuts come from the keymap, so menus always show the current ones.
         let item = |label: &str, id: u32| MenuItem::command(label, &self.keymap.label_for(id), id);
         vec![
@@ -1306,6 +1313,14 @@ impl Workspace {
                     item("Find...", command::FIND),
                     item("Find next", command::FIND_NEXT),
                     item("Find previous", command::FIND_PREVIOUS),
+                    item(
+                        if watching {
+                            "Stop watching"
+                        } else {
+                            "Watch for matches..."
+                        },
+                        command::WATCH,
+                    ),
                     item("Go to row...", command::GO_TO_ROW),
                     item("Next error", command::NEXT_ERROR),
                     item("Previous error", command::PREVIOUS_ERROR),
@@ -1823,6 +1838,19 @@ impl Workspace {
                     self.notice = Some("The release's page couldn't be opened".to_string());
                 }
             }
+            command::WATCH => match self.active_tab_mut() {
+                Some(tab) if tab.watch.is_some() => {
+                    tab.stop_watch();
+                    self.notice = Some("Stopped watching".to_string());
+                }
+                Some(tab) if tab.document().is_some() => {
+                    let find = tab.find_field.text().trim().to_string();
+                    self.open_palette(Mode::Watch, &find, commands);
+                }
+                _ => {
+                    self.notice = Some("Open a log, then watch it for matches".to_string());
+                }
+            },
             command::SAVE_PRESET => {
                 let has_filter = self.active_tab().is_some_and(|tab| {
                     !tab.filter_field.text().trim().is_empty() || tab.chip.is_some()
@@ -2746,6 +2774,7 @@ impl Workspace {
                     )
                 })
                 .collect(),
+            Mode::Watch => self.watch_entries(),
             Mode::Everything | Mode::SavePreset | Mode::SaveLayout => self.palette_entries(),
         };
         let mut palette = CommandPalette::open(mode, entries, rows, query);
@@ -3148,6 +3177,34 @@ impl Workspace {
         commands.accessibility_changed();
     }
 
+    /// What the watch palette offers besides what's typed: the filter and
+    /// find boxes' searches, pinned ones from both first, each listed once.
+    fn watch_entries(&self) -> Vec<(PaletteItem, Action)> {
+        let boxes = [
+            (&self.settings.filter_history, "filter"),
+            (&self.settings.find_history, "find"),
+        ];
+        let mut entries: Vec<(PaletteItem, Action)> = Vec::new();
+        for pinned in [true, false] {
+            for (history, name) in boxes {
+                let (searches, kind) = if pinned {
+                    (&history.pinned, "Pinned")
+                } else {
+                    (&history.recent, "Recent")
+                };
+                for search in searches {
+                    let action = Action::Watch(search.clone());
+                    if entries.iter().any(|(_, listed)| *listed == action) {
+                        continue;
+                    }
+                    let detail = format!("{kind} {name} search");
+                    entries.push((PaletteItem::new(search, &detail, "", 0), action));
+                }
+            }
+        }
+        entries
+    }
+
     /// Chooses a palette match, as a screen reader can.
     pub fn choose_palette_match(&mut self, index: usize, commands: &mut Commands) {
         if let Some(action) = self
@@ -3241,6 +3298,18 @@ impl Workspace {
                 self.save_settings();
             }
             Action::SaveLayout(name) => self.save_layout(&name),
+            Action::Watch(text) => {
+                let started = self
+                    .active_tab_mut()
+                    .map(|tab| tab.start_watch(&text, &waker));
+                self.notice = match started {
+                    Some(Ok(())) => Some(format!(
+                        "Watching for \"{text}\". You'll be told when a new row matches"
+                    )),
+                    Some(Err(error)) => Some(error),
+                    None => None,
+                };
+            }
             Action::Tab(_)
             | Action::DeletePreset(_)
             | Action::DeleteLayout(_)
@@ -3855,6 +3924,44 @@ impl Workspace {
         false
     }
 
+    /// Tells the person about new matches of each tab's watch, with a
+    /// Windows notification while they look elsewhere. Choosing it comes back
+    /// to the first of them.
+    fn raise_alerts(&mut self, commands: &mut Commands) {
+        for tab in &mut self.tabs {
+            let Some(alert) = tab.take_alert() else {
+                continue;
+            };
+            let text = tab
+                .watch
+                .as_ref()
+                .map_or_else(String::new, |watch| watch.text.clone());
+            let title = format!("{text} in {}", tab.title());
+            let mut body = alert.message.clone();
+            if alert.count > 1 {
+                body.push_str(&format!("\n…and {} more", with_commas(alert.count - 1)));
+            }
+            commands.push(Command::Alert { title, text: body });
+            self.last_alert = Some((tab.paths.clone(), alert.source, alert.row));
+        }
+    }
+
+    /// Comes back to the row the last alert was about, once its notification
+    /// was chosen.
+    pub fn alert_chosen(&mut self, commands: &mut Commands) {
+        let Some((paths, source, row)) = self.last_alert.take() else {
+            return;
+        };
+        let Some(index) = self.tabs.iter().position(|tab| tab.paths == paths) else {
+            return;
+        };
+        self.active = index;
+        self.home_over_tabs = false;
+        self.close_panels();
+        self.tabs[index].select_source_row(source, row);
+        self.set_focus(Focus::Grid, commands);
+    }
+
     /// Picks up finished background work from every tab.
     pub fn woken(&mut self, commands: &mut Commands) {
         let waker = self.waker.clone();
@@ -3869,6 +3976,7 @@ impl Workspace {
         for tab in &mut self.tabs {
             tab.poll(&waker, &self.settings, &self.rules);
         }
+        self.raise_alerts(commands);
         if let Some(panel) = &mut self.lookup {
             panel.poll();
         }
@@ -4886,6 +4994,154 @@ mod tests {
             .open(dir.path().join("app.log"))
             .unwrap();
         file.write_all(lines.as_bytes()).unwrap();
+    }
+
+    /// Adds a line to a log, as a program writing it would.
+    fn write_line(path: &std::path::Path, level: &str, message: &str) {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        writeln!(file, "2026-01-01 10:02:00 host app[1]: {level}: {message}").unwrap();
+    }
+
+    /// Runs the window's loop until it asks for an alert, and returns its
+    /// title and text.
+    fn alert_from(workspace: &mut Workspace) -> (String, String) {
+        let started = Instant::now();
+        loop {
+            let mut commands = Commands::default();
+            workspace.woken(&mut commands);
+            workspace.draw(&mut RecordingCanvas::new(), SIZE, 1.0, &mut commands);
+            let alert = commands.iter().find_map(|command| match command {
+                Command::Alert { title, text } => Some((title.clone(), text.clone())),
+                _ => None,
+            });
+            if let Some(alert) = alert {
+                return alert;
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "no alert came");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_watched_log_alerts_on_new_matching_rows_and_comes_back_to_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = log_file(&dir, "app.log", 100);
+        let mut workspace = workspace();
+        workspace.open_paths(vec![path.clone()]);
+        settle(&mut workspace, |workspace| {
+            workspace.tabs[0].document().is_some()
+        });
+        // It asks what to watch for, starting with what's in the find box.
+        workspace.tabs[0].find_field.set_text("disk");
+        workspace.run_command(command::WATCH, &mut Commands::default());
+        let palette = workspace.palette.as_ref().expect("it asks");
+        assert_eq!(palette.mode(), Mode::Watch);
+        assert_eq!(palette.palette.query(), "disk");
+        workspace.palette = None;
+        workspace.perform(
+            Action::Watch("disk full".to_string()),
+            &mut Commands::default(),
+        );
+        assert!(workspace.status().contains("Watching for \"disk full\""));
+        let edit = workspace
+            .build_menus()
+            .into_iter()
+            .find(|menu| menu.title == "Edit")
+            .unwrap();
+        assert!(edit.items.iter().any(
+            |item| matches!(item, MenuItem::Command { label, .. } if label == "Stop watching")
+        ));
+
+        // Rows already there never count. New ones that match do.
+        write_line(&path, "INFO", "starting the install");
+        write_line(&path, "ERROR", "disk full on C:");
+        let (title, text) = alert_from(&mut workspace);
+        assert_eq!(
+            (title.as_str(), text.as_str()),
+            ("disk full in app.log", "disk full on C:")
+        );
+        assert!(workspace.status().contains("1 new"));
+
+        // Choosing the notification comes back to the row.
+        workspace.tabs[0].select_file_row(0);
+        workspace.alert_chosen(&mut Commands::default());
+        assert_eq!(workspace.tabs[0].cursor_file_row(), Some(101));
+
+        // The same command stops it.
+        workspace.run_command(command::WATCH, &mut Commands::default());
+        assert!(workspace.tabs[0].watch.is_none());
+        assert!(workspace.status().contains("Stopped watching"));
+    }
+
+    #[test]
+    fn a_merged_tab_alerts_with_the_file_its_row_came_from() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = log_file(&dir, "a.log", 20);
+        let second = log_file(&dir, "b.log", 20);
+        let mut workspace = workspace();
+        workspace.open_paths(vec![first, second.clone()]);
+        settle(&mut workspace, |workspace| {
+            workspace.tabs.len() == 2 && workspace.tabs.iter().all(|tab| tab.document().is_some())
+        });
+        workspace.run_command(command::MERGE, &mut Commands::default());
+        settle(&mut workspace, |workspace| {
+            workspace
+                .tabs
+                .get(2)
+                .is_some_and(|tab| tab.document().is_some())
+        });
+        assert_eq!(workspace.active, 2);
+        workspace.perform(
+            Action::Watch("level:error".to_string()),
+            &mut Commands::default(),
+        );
+        // The alert is about a tab that isn't in front.
+        workspace.active = 0;
+        write_line(&second, "ERROR", "the service stopped");
+        let (title, text) = alert_from(&mut workspace);
+        assert!(title.starts_with("level:error in "), "{title}");
+        assert_eq!(text, "the service stopped");
+        assert_eq!(
+            workspace
+                .last_alert
+                .as_ref()
+                .map(|(_, source, row)| (*source, *row)),
+            Some((1, 20)),
+            "the second file's new row"
+        );
+        workspace.alert_chosen(&mut Commands::default());
+        assert_eq!(workspace.active, 2, "it comes back to the merged tab");
+        let tab = &workspace.tabs[2];
+        let selected = tab.cursor_file_row().unwrap();
+        assert_eq!(tab.document().unwrap().locate(selected), Some((1, 20)));
+    }
+
+    #[test]
+    fn the_watch_prompt_offers_the_boxes_searches_pinned_first() {
+        let (_dir, mut workspace) = opened(10);
+        workspace
+            .settings
+            .filter_history
+            .add("component:WUAHandler");
+        workspace.settings.find_history.add("0x80070005");
+        workspace.settings.find_history.add("exit code");
+        workspace.settings.find_history.toggle_pin("exit code");
+        workspace.settings.filter_history.add("exit code");
+        let entries = workspace.watch_entries();
+        let labels: Vec<&str> = entries
+            .iter()
+            .map(|(item, _)| item.label.as_str())
+            .collect();
+        assert_eq!(labels, ["exit code", "component:WUAHandler", "0x80070005"]);
+        assert_eq!(
+            entries[0].0.detail, "Pinned find search",
+            "listed once, as pinned"
+        );
+        // A pattern that doesn't parse says why, and can't be chosen.
+        let mut palette = CommandPalette::open(Mode::Watch, entries, 10, "/[oops/");
+        palette.arrange(Rect::new(0.0, 0.0, 800.0, 600.0));
+        assert_eq!(palette.action_at(0), Some(Action::Nothing));
     }
 
     fn row_count(workspace: &Workspace) -> usize {

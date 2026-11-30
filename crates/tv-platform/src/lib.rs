@@ -8,6 +8,7 @@ pub mod events;
 mod file_types;
 mod input;
 pub mod metrics;
+mod notify;
 mod shell;
 pub mod shortcuts;
 pub mod time_zone;
