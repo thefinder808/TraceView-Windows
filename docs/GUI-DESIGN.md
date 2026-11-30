@@ -207,7 +207,7 @@ The launch figure has no log open. A log with a cached index adds about 50-110 m
 - **Menu bar.** File, Edit, View and Tools, all usable from the keyboard with Alt or F10.
 - **Filter** (Ctrl+Shift+F). Takes words, "quoted phrases", `/regex/`, `level:`, `component:`, `thread:`, `from:` and `to:`. The old filter stays on screen until a new one finishes.
 - **Find** (Ctrl+F, F3, Shift+F3). Matching rows are highlighted and counted, as in "3 of 120", which also covers CMTrace's Highlight. Ctrl+E and Ctrl+Shift+E jump between errors. Later, ▲ and ▼ buttons beside the box did what Shift+F3 and F3 do, leaving focus in the box. Later still, the Filter and Find boxes got a × at their right end while they have text. It empties the box, which for Filter shows every row again, and moves focus there, ready for new text. The text stops short of it, and a screen reader reads it right after its box.
-- **Details pane.** Shows the selected row's fields and whole message, and what Windows says its error codes mean.
+- **Details pane.** Shows the selected row's fields and whole message, and what Windows says its error codes mean. Later, [its text could be selected and scrolled](#copying-messages-and-details-text).
 - **Error Lookup** (Ctrl+L). Takes a code or a pasted log line, and opens with the selected row's first code.
 - **Live tail.**
   - New rows appear within about a quarter of a second, and log rotation is followed.
@@ -424,7 +424,7 @@ The RDP window was minimized for these frame times, so they leave out presenting
 
 **The row menu:**
 
-- **Right-clicking a row** opens a menu with Add bookmark, or Remove bookmark if it has one, and Copy, each with its shortcut. Shift+F10 and the menu key open it for the selected row, as they open a context menu anywhere in Windows, and screen readers get it as a menu.
+- **Right-clicking a row** opens a menu with Add bookmark, or Remove bookmark if it has one, and Copy, each with its shortcut. Later, [Copy message](#copying-messages-and-details-text) went first. Shift+F10 and the menu key open it for the selected row, as they open a context menu anywhere in Windows, and screen readers get it as a menu.
 - **A row outside the selection becomes the selection.** One inside it leaves the selection as it is, so rows can be selected, right-clicked and copied together. The bookmark item is always for the row that was clicked.
 - **It's a toolkit widget,** drawn and stepped through by the same code as the menu bar's menus, so more row actions can join it later.
 
@@ -537,6 +537,15 @@ The RDP window was minimized for these frame times, so they leave out presenting
 - **Screen readers aren't affected:** a row's text is read whole, however far the grid is scrolled.
 
 **Not covered by automation:** how a tilting wheel and a touchpad feel.
+
+## Copying messages and details text
+
+- **Copy message comes first in a row's menu,** above Copy rows and the bookmark item. It copies only the message of each selected row, whole, one row after another, without the time, level and other columns. A message's own line breaks are kept. It's in the Edit menu too as Copy messages, with Ctrl+Shift+C, which can be changed in Tools > Keyboard shortcuts.
+- **Copy rows (Ctrl+C) still copies the shown columns,** separated by tabs, for pasting into a spreadsheet. The menu names it Copy row or Copy rows for the selection's size.
+- **The details pane's message can be selected,** as text in a Windows text box can: drag across it, double-click a word, or Shift and a click to move the selection's end. After a click in the pane, Ctrl+A selects the whole message and Ctrl+C copies what's selected. With nothing selected, Ctrl+C copies rows as usual. A right-click, Shift+F10 or the menu key opens a menu with Copy and Select all.
+- **The grid keeps the keyboard.** Arrows and Page Up and Down still move through rows after a click in the pane, which shows the next row and drops the selection. Esc, or a click anywhere else, drops it too.
+- **A message too long for the pane scrolls,** with the mouse wheel over the pane and a scroll bar beside it. Dragging a selection past the top or bottom scrolls on. Before, the pane cut a long message off after about seven lines, with no way to see the rest.
+- **The message wraps where Windows would wrap it,** so it looks as it did. It's drawn a line at a time, which is what lets a point in the pane be turned into a place in the text.
 
 ## After 0.12.0
 

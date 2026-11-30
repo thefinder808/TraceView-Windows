@@ -73,6 +73,7 @@ The start page opens recent logs and folders, and this PC's usual log folders, s
 | Ctrl+Up, Ctrl+Down, mouse wheel | Scroll without moving the selection |
 | Left, Right, Shift with the mouse wheel | Scroll sideways, to read rows too long for the window |
 | Ctrl+A, Ctrl+C | Select all, copy as tab-separated text |
+| Ctrl+Shift+C | Copy only the selected rows' messages |
 | Ctrl+O | Open logs, each in its own tab |
 | Ctrl+Shift+O | Open a folder, such as one of logs copied from another PC. Its logs are listed with their errors and warnings, and a click opens one. Dropping a folder does the same |
 | Ctrl+Tab, Ctrl+1-9, Ctrl+W | Switch tabs, close a tab |
@@ -86,7 +87,8 @@ The start page opens recent logs and folders, and this PC's usual log folders, s
 | Ctrl+K | Command palette: every command, open tab, recent log and preset |
 | Ctrl+G | Go to a row |
 | Ctrl+D, F2, Shift+F2 | Toggle a bookmark, then step through them |
-| Right-click a row, Shift+F10 | The row's menu: add or remove its bookmark, or copy the selected rows |
+| Right-click a row, Shift+F10 | The row's menu: copy the selected rows' messages or whole rows, or add or remove a bookmark |
+| Drag or double-click in the details pane | Select message text, then Ctrl+C to copy it. Ctrl+A selects the whole message, and the wheel scrolls a long one |
 | Ctrl+B | Sidebar |
 | Ctrl+\ | Split view, with Ctrl+Shift+S to sync the panes by time. With one log open, it asks for the log to show beside it |
 | Ctrl+U | Pause live updates, as the pause button at the end of the status bar does, which shows ▶ while paused. End goes back to following new rows, ending a pause |

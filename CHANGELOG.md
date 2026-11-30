@@ -2,6 +2,14 @@
 
 Each release's changes, newest first. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+**Reading logs**
+
+- Text in the details pane can be selected and copied: drag across the message or double-click a word, then press Ctrl+C or right-click and choose Copy. After a click in the pane, Ctrl+A selects the whole message.
+- A message too long for the details pane scrolls, with the mouse wheel or the scroll bar beside it. Before, the pane cut it off after about seven lines.
+- Right-clicking a row offers Copy message first, which copies only the message of each selected row, without its time, level and other columns. It's also Edit > Copy messages, and Ctrl+Shift+C. Copy rows (Ctrl+C) still copies every shown column.
+
 ## 0.15.1
 
 Rows too long for the window now scroll sideways, so their ends can be read in the grid. Still a beta, tested on Windows 11.

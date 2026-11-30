@@ -154,6 +154,7 @@ pub fn commands() -> Vec<(u32, String, &'static str)> {
         (command::FIND, "find", "Ctrl+F"),
         (command::FIND_NEXT, "find_next", "F3"),
         (command::FIND_PREVIOUS, "find_previous", "Shift+F3"),
+        (command::COPY_MESSAGES, "copy_messages", "Ctrl+Shift+C"),
         (command::GO_TO_ROW, "go_to_row", "Ctrl+G"),
         (command::NEXT_ERROR, "next_error", "Ctrl+E"),
         (command::PREVIOUS_ERROR, "previous_error", "Ctrl+Shift+E"),

@@ -3,6 +3,7 @@
 
 use crate::canvas::{Canvas, FontRole, TextStyle};
 use crate::geometry::{Color, Rect};
+use std::ops::Range;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DrawOp {
@@ -94,5 +95,35 @@ impl Canvas for RecordingCanvas {
             TextStyle::new(font, crate::canvas::Align::Left),
             color,
         ));
+    }
+
+    /// Wraps after the last space that fits, or mid-word if none does, with
+    /// every character 7 wide as above. A space may hang past the edge, as
+    /// it does when drawn.
+    fn wrap(&mut self, text: &str, width: f32, _font: FontRole) -> Vec<Range<usize>> {
+        let fit = ((width / 7.0).floor() as usize).max(1);
+        let mut lines = Vec::new();
+        let mut start = 0;
+        for paragraph in text.split('\n') {
+            let end = start + paragraph.len();
+            let mut line = start;
+            loop {
+                let rest = &text[line..end];
+                if rest.chars().count() <= fit {
+                    lines.push(line..end);
+                    break;
+                }
+                let cut = rest
+                    .char_indices()
+                    .nth(fit)
+                    .map_or(rest.len(), |(at, _)| at);
+                let hang = usize::from(rest[cut..].starts_with(' '));
+                let brk = rest[..cut + hang].rfind(' ').map_or(cut, |space| space + 1);
+                lines.push(line..line + brk);
+                line += brk;
+            }
+            start = end + 1;
+        }
+        lines
     }
 }
