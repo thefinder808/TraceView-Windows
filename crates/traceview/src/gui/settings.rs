@@ -1,5 +1,5 @@
 //! Saved settings: theme, layout and named layouts, recent files, filter
-//! presets and highlight rules, in one TOML file a person can also edit by hand. It lives in `%APPDATA%\TraceView`, or
+//! presets, search history and highlight rules, in one TOML file a person can also edit by hand. It lives in `%APPDATA%\TraceView`, or
 //! beside the EXE when a `traceview.toml` is already there, which makes a copy
 //! portable.
 //!
@@ -29,6 +29,11 @@ const MOST_COLUMNS: usize = 20;
 const MOST_KEYS: usize = 200;
 pub const MOST_FORMATS: usize = 50;
 pub const MOST_LAYOUTS: usize = 50;
+/// Each box keeps this many recent searches, and this many pinned ones.
+const MOST_SEARCHES: usize = 20;
+pub const MOST_PINNED: usize = 50;
+/// Longer searches aren't kept. It's the boxes' own limit.
+const LONGEST_SEARCH: usize = 2000;
 const HEADER: &str = "# TraceView settings. A running TraceView loads changes saved here within a\n# second. If a line has a mistake, it says so and saves nothing until it's fixed.\n\n";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -65,6 +70,88 @@ pub struct Settings {
     /// Checks GitHub once a day for a newer version, and installs it over
     /// the copy `traceview setup` installed.
     pub check_for_updates: bool,
+    /// Searches run in the filter box, which its history list offers again.
+    pub filter_history: SearchHistory,
+    /// Searches run in the find box.
+    pub find_history: SearchHistory,
+}
+
+/// Searches run in a box, for its history list.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SearchHistory {
+    /// Kept at the top of the list, in the order they were pinned.
+    pub pinned: Vec<String>,
+    /// The latest searches that aren't pinned, newest first.
+    pub recent: Vec<String>,
+}
+
+impl SearchHistory {
+    /// Puts a search first among the recent ones. A pinned search stays where
+    /// it is. Returns true if anything changed, so repeating the latest
+    /// search, as F3 does, saves nothing.
+    pub fn add(&mut self, text: &str) -> bool {
+        let text = text.trim();
+        if text.is_empty()
+            || text.chars().count() > LONGEST_SEARCH
+            || self.is_pinned(text)
+            || self.recent.first().is_some_and(|first| first == text)
+        {
+            return false;
+        }
+        self.recent.retain(|recent| recent != text);
+        self.recent.insert(0, text.to_string());
+        self.recent.truncate(MOST_SEARCHES);
+        true
+    }
+
+    pub fn is_pinned(&self, text: &str) -> bool {
+        self.pinned.iter().any(|pinned| pinned == text)
+    }
+
+    /// Pins a search, or unpins it back to the top of the recent ones.
+    /// Returns false if it can't be pinned, as [`MOST_PINNED`] already are.
+    pub fn toggle_pin(&mut self, text: &str) -> bool {
+        if let Some(at) = self.pinned.iter().position(|pinned| pinned == text) {
+            self.pinned.remove(at);
+            self.recent.insert(0, text.to_string());
+            self.recent.truncate(MOST_SEARCHES);
+            return true;
+        }
+        if self.pinned.len() >= MOST_PINNED {
+            return false;
+        }
+        self.recent.retain(|recent| recent != text);
+        self.pinned.push(text.to_string());
+        true
+    }
+
+    /// Forgets a search, pinned or not.
+    pub fn remove(&mut self, text: &str) {
+        self.pinned.retain(|pinned| pinned != text);
+        self.recent.retain(|recent| recent != text);
+    }
+
+    /// Forgets the recent searches, keeping the pinned ones.
+    pub fn clear_recent(&mut self) {
+        self.recent.clear();
+    }
+
+    /// Keeps a hand-edited list to the rules: no blanks, repeats or searches
+    /// longer than a box takes, nothing both pinned and recent, and no more
+    /// than the most of each.
+    fn tidy(&mut self) {
+        let mut seen = BTreeSet::new();
+        let mut keep = |search: &String| {
+            !search.trim().is_empty()
+                && search.chars().count() <= LONGEST_SEARCH
+                && seen.insert(search.clone())
+        };
+        self.pinned.retain(&mut keep);
+        self.pinned.truncate(MOST_PINNED);
+        self.recent.retain(&mut keep);
+        self.recent.truncate(MOST_SEARCHES);
+    }
 }
 
 /// Which panes show, saved under a name.
@@ -168,6 +255,8 @@ impl Default for Settings {
             formats: Vec::new(),
             layouts: Vec::new(),
             check_for_updates: true,
+            filter_history: SearchHistory::default(),
+            find_history: SearchHistory::default(),
         }
     }
 }
@@ -272,6 +361,8 @@ impl Settings {
         }
         self.formats.truncate(MOST_FORMATS);
         self.layouts.truncate(MOST_LAYOUTS);
+        self.filter_history.tidy();
+        self.find_history.tidy();
         while self.bookmarks.len() > MOST_BOOKMARKED_LOGS {
             self.bookmarks.pop_last();
         }
@@ -514,6 +605,9 @@ mod tests {
             style: "marker".to_string(),
             enabled: false,
         });
+        settings.filter_history.add("component:WUAHandler");
+        settings.filter_history.toggle_pin("component:WUAHandler");
+        settings.find_history.add("0x80070005");
         let (store, _, problem) = Store::open(Some(path.clone()));
         assert_eq!(problem, None);
         store.save(&settings);
@@ -560,6 +654,76 @@ mod tests {
         }
         assert_eq!(settings.recent.len(), MOST_RECENT);
         assert_eq!(settings.recent[0], "49.log");
+    }
+
+    #[test]
+    fn searches_are_newest_first_and_pins_stay_put() {
+        let mut history = SearchHistory::default();
+        assert!(history.add("error"));
+        assert!(history.add(" 0x80070005 "), "it's trimmed");
+        assert!(
+            !history.add("0x80070005"),
+            "repeating the latest changes nothing"
+        );
+        assert!(!history.add("   "));
+        assert!(!history.add(&"x".repeat(LONGEST_SEARCH + 1)));
+        assert!(history.add("error"));
+        assert_eq!(history.recent, ["error", "0x80070005"]);
+
+        assert!(history.toggle_pin("0x80070005"));
+        assert_eq!(history.pinned, ["0x80070005"]);
+        assert_eq!(
+            history.recent,
+            ["error"],
+            "a pinned search isn't recent too"
+        );
+        assert!(!history.add("0x80070005"), "it stays pinned");
+        // Unpinned, it goes back to the top of the recent ones.
+        assert!(history.toggle_pin("0x80070005"));
+        assert_eq!(history.recent, ["0x80070005", "error"]);
+        assert!(history.pinned.is_empty());
+
+        for number in 0..50 {
+            history.add(&format!("search {number}"));
+        }
+        assert_eq!(history.recent.len(), MOST_SEARCHES);
+        assert_eq!(history.recent[0], "search 49");
+        history.toggle_pin("search 49");
+        history.clear_recent();
+        assert_eq!(
+            (history.pinned.len(), history.recent.len()),
+            (1, 0),
+            "clearing keeps pins"
+        );
+        history.remove("search 49");
+        assert_eq!(history, SearchHistory::default());
+    }
+
+    #[test]
+    fn pins_stop_at_the_most() {
+        let mut history = SearchHistory::default();
+        for number in 0..MOST_PINNED {
+            assert!(history.toggle_pin(&format!("pin {number}")));
+        }
+        history.add("one more");
+        assert!(!history.toggle_pin("one more"));
+        assert_eq!(history.recent, ["one more"], "it stays recent");
+    }
+
+    #[test]
+    fn hand_edited_search_lists_are_tidied() {
+        let text = "[filter_history]\n\
+                    pinned = [\"a\", \"a\", \"\"]\n\
+                    recent = [\"b\", \"a\", \"b\", \" \"]\n";
+        let settings = parse(text).unwrap();
+        assert_eq!(settings.filter_history.pinned, ["a"]);
+        assert_eq!(settings.filter_history.recent, ["b"]);
+        assert_eq!(settings.find_history, SearchHistory::default());
+        let huge = format!(
+            "[find_history]\nrecent = [\"{}\", \"ok\"]\n",
+            "x".repeat(LONGEST_SEARCH + 1)
+        );
+        assert_eq!(parse(&huge).unwrap().find_history.recent, ["ok"]);
     }
 
     #[test]

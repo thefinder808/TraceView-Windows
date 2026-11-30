@@ -79,6 +79,7 @@ The start page opens recent logs and folders, and this PC's usual log folders, s
 | Ctrl+Tab, Ctrl+1-9, Ctrl+W | Switch tabs, close a tab |
 | Ctrl+F, F3, Shift+F3 | Find, and move between matches, as the ▲ and ▼ buttons beside Find do. The × in the box clears it |
 | Ctrl+Shift+F | Filter, as in `failed level:warning component:PolicyAgent` or `/regex/`. The × in the box clears it, showing every row again |
+| ▾ in the Filter or Find box, or Down in the box | Its history: pinned searches, then the last 20, which typing narrows. The pin beside a search keeps it at the top |
 | Ctrl+E, Ctrl+Shift+E | Next and previous error |
 | Ctrl+L | Error Lookup |
 | Ctrl+H | Highlight rules: color or mark rows that match, as in `download failed level:error` |
@@ -259,7 +260,7 @@ TraceView sends no telemetry and has no accounts, and your logs stay on your PC.
 
 It only writes:
 
-- its settings and themes, in `%APPDATA%\TraceView` or beside a portable copy;
+- its settings and themes, in `%APPDATA%\TraceView` or beside a portable copy. Settings include the last 20 searches in the Filter and Find boxes and the ones you pinned, as plain text, so a portable copy carries them to other PCs. Clear history at the end of each box's list forgets the recent ones;
 - an index cache for logs of 64 MB or more, so they open faster the next time, in `%LOCALAPPDATA%\TraceView\indexes`. It holds row positions, levels and times, never log text, and is capped at 2 GiB;
 - registry entries under `HKEY_CURRENT_USER` that let it open `.log`, `.lo_` and `.evtx` files, only if you install it or choose Tools > Use TraceView for .log files;
 - a copy of itself in `%LOCALAPPDATA%\Programs\TraceView`, a Start menu shortcut in `%APPDATA%\Microsoft\Windows\Start Menu\Programs`, and that folder on your PATH, only if you install it or set it up for AI agents, which also writes a skill file for each AI agent found. Updates replace that copy, keeping the one before as `traceview.exe.old` until the next launch;
