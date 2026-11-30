@@ -2,7 +2,9 @@
 
 Each release's changes, newest first. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.16.0
+
+Text in the details pane can be selected and copied, a row's message can be copied on its own, the search boxes remember searches and pin the ones you use often, and a log can be watched for new rows that match, with a Windows notification when one arrives. Still a beta, tested on Windows 11.
 
 **Reading logs**
 
