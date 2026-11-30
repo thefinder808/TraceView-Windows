@@ -9,6 +9,7 @@ use super::details::PANE_HEIGHT;
 use super::fonts::{self, Spacing, Target as FontTarget, LOG_SIZES};
 use super::fonts_panel::{FontsPanel, FontsResponse, Item as FontItem};
 use super::formats_panel::{FormatsPanel, FormatsResponse, Part as FormatsPart, Sample};
+use super::history::{HistoryAction, HistoryList};
 use super::home::{Choice as HomeChoice, Home};
 use super::keymap::{self, Keymap};
 use super::layouts;
@@ -19,7 +20,7 @@ use super::reload::{Reload, Reloader};
 use super::row_cache::{cells_from_row, SharedLog};
 use super::rules::RuleSet;
 use super::rules_panel::{Part, RulesPanel};
-use super::settings::{self, LayoutSetting, Preset, Settings, Store};
+use super::settings::{self, LayoutSetting, Preset, SearchHistory, Settings, Store};
 use super::shortcut_panel::{Choice, ShortcutPanel};
 use super::sidebar::{self, Sidebar, Target};
 use super::tab::{file_name, with_commas, Tab};
@@ -143,6 +144,12 @@ pub mod command {
     /// menu.
     pub const COPY_DETAILS: u32 = 88;
     pub const SELECT_DETAILS: u32 = 89;
+    /// Open or close a box's history list, as its ▾ does. They're in no menu.
+    pub const FILTER_HISTORY: u32 = 90;
+    pub const FIND_HISTORY: u32 = 91;
+    /// Pin or unpin, and Remove from history, in a search's menu.
+    pub const PIN_SEARCH: u32 = 92;
+    pub const REMOVE_SEARCH: u32 = 93;
     /// Themes from files, in the order they load, from this number on.
     pub const FILE_THEMES: u32 = 100;
     /// Layouts, the built-in ones first, from this number on.
@@ -191,7 +198,8 @@ fn free_theme_name(base: &str, taken: &[String]) -> String {
 }
 
 /// The buttons beside the find box, the one at the end of the status bar,
-/// and the × in the filter and find boxes while they have text.
+/// and in the filter and find boxes the ▾ that opens their history and the ×
+/// while they have text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BarButton {
     FindPrevious,
@@ -199,15 +207,19 @@ pub enum BarButton {
     Pause,
     ClearFilter,
     ClearFind,
+    FilterHistory,
+    FindHistory,
 }
 
 impl BarButton {
-    pub const ALL: [BarButton; 5] = [
+    pub const ALL: [BarButton; 7] = [
         BarButton::FindPrevious,
         BarButton::FindNext,
         BarButton::Pause,
         BarButton::ClearFilter,
         BarButton::ClearFind,
+        BarButton::FilterHistory,
+        BarButton::FindHistory,
     ];
 
     pub fn command(self) -> u32 {
@@ -217,6 +229,17 @@ impl BarButton {
             BarButton::Pause => command::PAUSE,
             BarButton::ClearFilter => command::CLEAR_FILTER,
             BarButton::ClearFind => command::CLEAR_FIND,
+            BarButton::FilterHistory => command::FILTER_HISTORY,
+            BarButton::FindHistory => command::FIND_HISTORY,
+        }
+    }
+
+    /// A box's history button.
+    fn history_of(field: Focus) -> Option<BarButton> {
+        match field {
+            Focus::Filter => Some(BarButton::FilterHistory),
+            Focus::Find => Some(BarButton::FindHistory),
+            Focus::Grid | Focus::Sidebar => None,
         }
     }
 
@@ -229,6 +252,7 @@ impl BarButton {
             BarButton::Pause if paused => "▶",
             BarButton::Pause => "",
             BarButton::ClearFilter | BarButton::ClearFind => "×",
+            BarButton::FilterHistory | BarButton::FindHistory => "▾",
         }
     }
 
@@ -241,22 +265,24 @@ impl BarButton {
             BarButton::Pause => "Pause live updates",
             BarButton::ClearFilter => "Clear filter",
             BarButton::ClearFind => "Clear find",
+            BarButton::FilterHistory => "Filter history",
+            BarButton::FindHistory => "Find history",
         }
     }
 
-    /// The box a clear button empties, which it gives focus to.
+    /// The box a button inside a box is for, which it gives focus to.
     pub fn field(self) -> Option<Focus> {
         match self {
-            BarButton::ClearFilter => Some(Focus::Filter),
-            BarButton::ClearFind => Some(Focus::Find),
+            BarButton::ClearFilter | BarButton::FilterHistory => Some(Focus::Filter),
+            BarButton::ClearFind | BarButton::FindHistory => Some(Focus::Find),
             _ => None,
         }
     }
 }
 
-/// The × at the right end of a box with text, which only shows a background
-/// while hovered, as in Windows' own search boxes.
-fn draw_clear(canvas: &mut dyn Canvas, rect: Rect, theme: &Theme, hovered: bool) {
+/// The ▾ or × inside a box, which only shows a background while hovered, or
+/// while its list is open, as in Windows' own search boxes.
+fn draw_in_box(canvas: &mut dyn Canvas, rect: Rect, text: &str, theme: &Theme, hovered: bool) {
     if rect.width() <= 0.0 {
         return;
     }
@@ -266,7 +292,6 @@ fn draw_clear(canvas: &mut dyn Canvas, rect: Rect, theme: &Theme, hovered: bool)
     } else {
         theme.secondary_text
     };
-    let text = BarButton::ClearFind.text(false);
     let left = rect.left + ((rect.width() - canvas.text_width(text, FontRole::Ui)) / 2.0).max(0.0);
     canvas.text(
         text,
@@ -276,18 +301,28 @@ fn draw_clear(canvas: &mut dyn Canvas, rect: Rect, theme: &Theme, hovered: bool)
     );
 }
 
-/// The square at the right end of a box, inside its border, where its ×
-/// goes. Nothing while the box is empty.
-fn clear_rect(field: Rect, has_text: bool) -> Rect {
-    if !has_text || field.width() < 3.0 * FIELD_HEIGHT {
-        return Rect::default();
+/// The squares at the right end of a box, inside its border: the ▾ that
+/// opens its history, and before it the × while the box has text. A box too
+/// narrow for them goes without.
+fn box_buttons(field: Rect, has_text: bool) -> (Rect, Rect) {
+    if field.width() < 4.0 * FIELD_HEIGHT {
+        return (Rect::default(), Rect::default());
     }
-    Rect::new(
-        field.right - 1.0 - (FIELD_HEIGHT - 2.0),
-        field.top + 1.0,
-        field.right - 1.0,
-        field.bottom - 1.0,
-    )
+    let square = |right: f32| {
+        Rect::new(
+            right - (FIELD_HEIGHT - 2.0),
+            field.top + 1.0,
+            right,
+            field.bottom - 1.0,
+        )
+    };
+    let history = square(field.right - 1.0);
+    let clear = if has_text {
+        square(history.left)
+    } else {
+        Rect::default()
+    };
+    (history, clear)
 }
 
 /// A small button's text color, which changes while it's hovered.
@@ -362,6 +397,9 @@ struct Layout {
     /// The × in each box, while it has text.
     filter_clear: Rect,
     find_clear: Rect,
+    /// The ▾ in each box.
+    filter_history: Rect,
+    find_history: Rect,
     /// The pause button, at the end of the status bar.
     pause: Rect,
     chips: Rect,
@@ -385,19 +423,22 @@ struct PaneLayout {
     find_count: Rect,
     filter_clear: Rect,
     find_clear: Rect,
+    filter_history: Rect,
+    find_history: Rect,
     chips: Rect,
     histogram: Rect,
     grid: Rect,
 }
 
-/// Places the × in each of a pane's boxes that has text.
-fn with_clear_buttons(mut pane: PaneLayout, tab: Option<&Tab>) -> PaneLayout {
+/// Places the ▾ in each of a pane's boxes, and the × in each that has text.
+fn with_box_buttons(mut pane: PaneLayout, tab: Option<&Tab>) -> PaneLayout {
     let has_text = |field: &tv_ui::text_field::TextField| !field.text().is_empty();
-    pane.filter_clear = clear_rect(
+    (pane.filter_history, pane.filter_clear) = box_buttons(
         pane.filter,
         tab.is_some_and(|tab| has_text(&tab.filter_field)),
     );
-    pane.find_clear = clear_rect(pane.find, tab.is_some_and(|tab| has_text(&tab.find_field)));
+    (pane.find_history, pane.find_clear) =
+        box_buttons(pane.find, tab.is_some_and(|tab| has_text(&tab.find_field)));
     pane
 }
 
@@ -478,7 +519,7 @@ fn draw_pane(
     theme: &Theme,
     focus: Option<Focus>,
     (chip_bar, chips): (&ChipBar, &[Chip]),
-    (hover, button_hover): (Option<usize>, Option<BarButton>),
+    (hover, button_hover, open_list): (Option<usize>, Option<BarButton>, Option<BarButton>),
 ) -> Option<Point> {
     match tab.rows() {
         Some(rows) => tab.view.draw(canvas, &rows, theme),
@@ -495,9 +536,11 @@ fn draw_pane(
         ),
     }
     tab.document()?;
-    // The text stops short of the ×, so it never runs under it.
-    tab.filter_field.set_trailing(pane.filter_clear.width());
-    tab.find_field.set_trailing(pane.find_clear.width());
+    // The text stops short of the ▾ and ×, so it never runs under them.
+    tab.filter_field
+        .set_trailing(pane.filter_history.width() + pane.filter_clear.width());
+    tab.find_field
+        .set_trailing(pane.find_history.width() + pane.find_clear.width());
     let filter_caret = tab.filter_field.draw(
         canvas,
         pane.filter,
@@ -522,8 +565,11 @@ fn draw_pane(
     for (button, rect) in [
         (BarButton::ClearFilter, pane.filter_clear),
         (BarButton::ClearFind, pane.find_clear),
+        (BarButton::FilterHistory, pane.filter_history),
+        (BarButton::FindHistory, pane.find_history),
     ] {
-        draw_clear(canvas, rect, theme, button_hover == Some(button));
+        let lit = button_hover == Some(button) || open_list == Some(button);
+        draw_in_box(canvas, rect, button.text(false), theme, lit);
     }
     if let Some(summary) = tab.find_summary() {
         canvas.text(&summary, pane.find_count, UI_LEFT, theme.secondary_text);
@@ -552,11 +598,39 @@ fn draw_pane(
 }
 
 /// The menu a right-clicked row opens, with Shift+F10 or the menu key too.
+/// The details pane and searches in a history list open one the same way.
 pub struct RowMenu {
     pub menu: ContextMenu,
-    /// The row it's for, in the file or merged timeline. The details pane's
-    /// menu is for its text instead, so it has none.
-    row: Option<usize>,
+    target: MenuTarget,
+}
+
+impl RowMenu {
+    /// What a screen reader calls the menu.
+    pub fn label(&self) -> &'static str {
+        match self.target {
+            MenuTarget::Row(_) => "Row",
+            MenuTarget::Details => "Details",
+            MenuTarget::Search(..) => "Search",
+        }
+    }
+}
+
+/// What a right-click menu is for.
+#[derive(Clone, Debug, PartialEq)]
+enum MenuTarget {
+    /// A row, in the file or merged timeline.
+    Row(usize),
+    /// The details pane's text.
+    Details,
+    /// A search in a box's history list.
+    Search(Focus, String),
+}
+
+/// A box's history list, while it's open.
+pub struct OpenHistory {
+    /// The box it drops down from.
+    pub field: Focus,
+    pub list: HistoryList,
 }
 
 /// Two logs side by side, as in the Mac app.
@@ -628,6 +702,8 @@ pub struct Workspace {
     /// The command palette, while it's open.
     pub palette: Option<CommandPalette>,
     pub row_menu: Option<RowMenu>,
+    /// A box's history list, while it's open.
+    pub history: Option<OpenHistory>,
     /// The EXE this Windows user has registered to open `.log` files, if any.
     pub file_types: Option<PathBuf>,
     /// The Windows contrast theme, as a theme, while one is on.
@@ -828,6 +904,7 @@ impl Workspace {
             shortcut_panel: None,
             keys_query: String::new(),
             row_menu: None,
+            history: None,
             file_types: None,
             contrast: None,
             settings: Settings::default(),
@@ -1578,6 +1655,13 @@ impl Workspace {
     }
 
     fn set_focus(&mut self, focus: Focus, commands: &mut Commands) {
+        if self
+            .history
+            .as_ref()
+            .is_some_and(|open| open.field != focus)
+        {
+            self.history = None;
+        }
         if self.focus != focus {
             self.focus = focus;
             commands.push(Command::SetImeEnabled(focus != Focus::Grid));
@@ -1797,7 +1881,10 @@ impl Workspace {
                 if let Some(tab) = self.active_tab_mut() {
                     tab.find_next(id == command::FIND_NEXT, &waker);
                 }
+                self.remember_search(Focus::Find);
             }
+            command::FILTER_HISTORY => self.toggle_history(Focus::Filter),
+            command::FIND_HISTORY => self.toggle_history(Focus::Find),
             command::NEXT_ERROR | command::PREVIOUS_ERROR => {
                 if let Some(tab) = self.active_tab_mut() {
                     tab.step_error(id == command::NEXT_ERROR);
@@ -1971,6 +2058,11 @@ impl Workspace {
                     Focus::Grid | Focus::Sidebar => {}
                 }
             }
+            self.history = None;
+            self.remember_search(focus);
+        }
+        if response.changed || response.wants_paste {
+            self.narrow_history(focus);
         }
         if response.changed
             && focus == Focus::Find
@@ -2926,7 +3018,7 @@ impl Workspace {
         ];
         self.row_menu = Some(RowMenu {
             menu: ContextMenu::new(items, at, from_keyboard),
-            row: Some(row),
+            target: MenuTarget::Row(row),
         });
     }
 
@@ -2944,7 +3036,7 @@ impl Workspace {
         ];
         self.row_menu = Some(RowMenu {
             menu: ContextMenu::new(items, at, from_keyboard),
-            row: None,
+            target: MenuTarget::Details,
         });
     }
 
@@ -2955,9 +3047,9 @@ impl Workspace {
         };
         let response = open.menu.handle(event);
         if response.closed {
-            let row = open.row;
+            let target = open.target.clone();
             self.row_menu = None;
-            self.row_menu_chose(response.command, row, commands);
+            self.row_menu_chose(response.command, target, commands);
         }
         if response.redraw || response.closed {
             commands.redraw();
@@ -2972,9 +3064,9 @@ impl Workspace {
         };
         let response = open.menu.activate(item);
         if response.closed {
-            let row = open.row;
+            let target = open.target.clone();
             self.row_menu = None;
-            self.row_menu_chose(response.command, row, commands);
+            self.row_menu_chose(response.command, target, commands);
             commands.redraw();
             commands.accessibility_changed();
         }
@@ -2984,13 +3076,20 @@ impl Workspace {
     fn row_menu_chose(
         &mut self,
         command: Option<u32>,
-        row: Option<usize>,
+        target: MenuTarget,
         commands: &mut Commands,
     ) {
-        match command {
-            Some(command::BOOKMARK) => self.toggle_bookmark(row),
-            Some(id) => self.run_command(id, commands),
-            None => {}
+        match (command, target) {
+            (Some(command::BOOKMARK), MenuTarget::Row(row)) => self.toggle_bookmark(Some(row)),
+            (Some(command::PIN_SEARCH), MenuTarget::Search(field, text)) => {
+                self.toggle_pin(field, &text);
+            }
+            (Some(command::REMOVE_SEARCH), MenuTarget::Search(field, text)) => {
+                self.search_history_mut(field).remove(&text);
+                self.history_changed();
+            }
+            (Some(id), _) => self.run_command(id, commands),
+            (None, _) => {}
         }
     }
 
@@ -3261,6 +3360,9 @@ impl Workspace {
         if let Event::MouseMove(point) = event {
             self.pointer = point;
         }
+        if self.history_event(event, commands) {
+            return;
+        }
         if self.show_sidebar && self.sidebar_event(event, commands) {
             return;
         }
@@ -3430,6 +3532,240 @@ impl Workspace {
             commands.redraw();
             commands.accessibility_changed();
         }
+    }
+
+    fn search_history(&self, field: Focus) -> &SearchHistory {
+        match field {
+            Focus::Find => &self.settings.find_history,
+            _ => &self.settings.filter_history,
+        }
+    }
+
+    fn search_history_mut(&mut self, field: Focus) -> &mut SearchHistory {
+        match field {
+            Focus::Find => &mut self.settings.find_history,
+            _ => &mut self.settings.filter_history,
+        }
+    }
+
+    /// What's typed in the active tab's filter or find box.
+    fn box_text(&self, field: Focus) -> String {
+        self.active_tab()
+            .map(|tab| match field {
+                Focus::Find => tab.find_field.text().to_string(),
+                _ => tab.filter_field.text().to_string(),
+            })
+            .unwrap_or_default()
+    }
+
+    /// Opens a box's history list, or closes it if it's open.
+    fn toggle_history(&mut self, field: Focus) {
+        if self
+            .history
+            .as_ref()
+            .is_some_and(|open| open.field == field)
+        {
+            self.history = None;
+            return;
+        }
+        let list = HistoryList::new(self.search_history(field));
+        self.history = Some(OpenHistory { field, list });
+        self.arrange_history();
+    }
+
+    /// Hangs the open list from its box, and closes it once its box is gone.
+    fn arrange_history(&mut self) {
+        let Some(open) = &mut self.history else {
+            return;
+        };
+        let anchor = match open.field {
+            Focus::Find => self.layout.find,
+            _ => self.layout.filter,
+        };
+        if anchor.width() <= 0.0 {
+            self.history = None;
+            return;
+        }
+        open.list.arrange(anchor, self.layout.status.top);
+    }
+
+    /// Lists an open list's searches again, after the history changed.
+    fn history_changed(&mut self) {
+        self.save_settings();
+        let Some(field) = self.history.as_ref().map(|open| open.field) else {
+            return;
+        };
+        let (history, typed) = (self.search_history(field).clone(), self.box_text(field));
+        if let Some(open) = &mut self.history {
+            open.list.refresh(&history, &typed);
+        }
+        self.arrange_history();
+    }
+
+    /// Narrows an open list to what's now typed in its box.
+    fn narrow_history(&mut self, field: Focus) {
+        if !self
+            .history
+            .as_ref()
+            .is_some_and(|open| open.field == field)
+        {
+            return;
+        }
+        let (history, typed) = (self.search_history(field).clone(), self.box_text(field));
+        if let Some(open) = &mut self.history {
+            open.list.narrow(&history, &typed);
+        }
+        self.arrange_history();
+    }
+
+    /// Keeps the search just run in a box in its history.
+    fn remember_search(&mut self, field: Focus) {
+        let text = self.box_text(field);
+        if self.search_history_mut(field).add(&text) {
+            self.history_changed();
+        }
+    }
+
+    /// Pins a search, or unpins it, and says so if too many are pinned.
+    fn toggle_pin(&mut self, field: Focus, text: &str) {
+        if self.search_history_mut(field).toggle_pin(text) {
+            self.history_changed();
+        } else {
+            self.notice = Some(format!(
+                "{} searches are pinned already. Unpin one first",
+                settings::MOST_PINNED
+            ));
+        }
+    }
+
+    /// Puts a search from the history in its box and runs it.
+    fn run_search(&mut self, field: Focus, text: &str) {
+        let waker = self.waker.clone();
+        self.history = None;
+        if let Some(tab) = self.active_tab_mut() {
+            match field {
+                Focus::Find => {
+                    tab.find_field.set_text(text);
+                    tab.find_next(true, &waker);
+                }
+                _ => {
+                    tab.filter_field.set_text(text);
+                    tab.apply_filter(&waker);
+                }
+            }
+        }
+        self.remember_search(field);
+    }
+
+    /// Does what was chosen in an open list.
+    fn history_action(&mut self, field: Focus, action: HistoryAction, from_keyboard: bool) {
+        match action {
+            HistoryAction::Run(text) => self.run_search(field, &text),
+            HistoryAction::TogglePin(text) => self.toggle_pin(field, &text),
+            HistoryAction::Clear => {
+                self.search_history_mut(field).clear_recent();
+                self.history_changed();
+            }
+            HistoryAction::Menu(text, at) => {
+                let pin = if self.search_history(field).is_pinned(&text) {
+                    "Unpin"
+                } else {
+                    "Pin"
+                };
+                let items = vec![
+                    MenuItem::command(pin, "", command::PIN_SEARCH),
+                    MenuItem::command("Remove from history", "", command::REMOVE_SEARCH),
+                ];
+                self.row_menu = Some(RowMenu {
+                    menu: ContextMenu::new(items, at, from_keyboard),
+                    target: MenuTarget::Search(field, text),
+                });
+            }
+        }
+    }
+
+    /// Chooses an entry of the open list, as a screen reader can.
+    pub fn press_history_item(&mut self, item: usize, commands: &mut Commands) {
+        let Some(open) = &self.history else {
+            return;
+        };
+        if let Some(action) = open.list.activate(item) {
+            self.history_action(open.field, action, false);
+        }
+        commands.redraw();
+        commands.accessibility_changed();
+    }
+
+    /// Offers an event to a box's history list. Down, or Alt and Down, in a
+    /// box opens it. While it's open it takes the mouse over it, the wheel
+    /// over it, and the keys that move through it, while typing still goes to
+    /// the box and narrows it. Esc, Alt and Up, or a click anywhere else
+    /// closes it. Returns true if used.
+    fn history_event(&mut self, event: Event, commands: &mut Commands) -> bool {
+        let field = self.focus;
+        let Some(open) = &mut self.history else {
+            let opens = matches!(event, Event::KeyDown(Key::Down, modifiers) if !modifiers.ctrl && !modifiers.shift);
+            if opens && BarButton::history_of(field).is_some() && self.layout.filter.width() > 0.0 {
+                self.toggle_history(field);
+                commands.redraw();
+                commands.accessibility_changed();
+                return true;
+            }
+            return false;
+        };
+        let selected = open.list.list.selected().is_some();
+        let used = match event {
+            Event::MouseDown(point, ..) | Event::DoubleClick(point, _) => {
+                if !open.list.contains(point) {
+                    // Its own ▾ only closes it. Anywhere else, the click goes on.
+                    let own = BarButton::history_of(open.field);
+                    self.history = None;
+                    commands.redraw();
+                    commands.accessibility_changed();
+                    return own.is_some() && self.button_at(point) == own;
+                }
+                true
+            }
+            Event::Wheel(_) => open.list.contains(self.pointer),
+            Event::MouseMove(_) | Event::MouseUp(..) => {
+                if open.list.handle(event).redraw {
+                    commands.redraw();
+                }
+                return false;
+            }
+            Event::KeyDown(Key::Escape, _)
+            | Event::KeyDown(Key::Up, Modifiers { alt: true, .. }) => {
+                self.history = None;
+                commands.redraw();
+                commands.accessibility_changed();
+                return true;
+            }
+            Event::KeyDown(Key::Up | Key::Down | Key::PageUp | Key::PageDown, _) => true,
+            Event::KeyDown(Key::Enter | Key::Menu, _) => selected,
+            Event::KeyDown(
+                Key::F(10),
+                Modifiers {
+                    shift: true,
+                    ctrl: false,
+                    ..
+                },
+            ) => selected,
+            _ => false,
+        };
+        if !used {
+            return false;
+        }
+        let field = open.field;
+        let response = open.list.handle(event);
+        if response.redraw || response.action.is_some() {
+            commands.redraw();
+            commands.accessibility_changed();
+        }
+        if let Some(action) = response.action {
+            let from_keyboard = matches!(event, Event::KeyDown(..));
+            self.history_action(field, action, from_keyboard);
+        }
+        true
     }
 
     /// Offers an event to the details pane. It takes clicks and the wheel
@@ -3670,7 +4006,7 @@ impl Workspace {
             }
             _ => (area, None),
         };
-        let focused = with_clear_buttons(
+        let focused = with_box_buttons(
             pane_layout(
                 focused_area,
                 ready(self.active_tab()),
@@ -3681,7 +4017,7 @@ impl Workspace {
             self.active_tab(),
         );
         let other = other_area.map(|area| {
-            with_clear_buttons(
+            with_box_buttons(
                 pane_layout(area, other_ready, self.show_chips, other_histogram, scale),
                 other_tab,
             )
@@ -3722,6 +4058,8 @@ impl Workspace {
             find_count: focused.find_count,
             filter_clear: focused.filter_clear,
             find_clear: focused.find_clear,
+            filter_history: focused.filter_history,
+            find_history: focused.find_history,
             pause,
             chips: focused.chips,
             histogram: focused.histogram,
@@ -3814,6 +4152,15 @@ impl Workspace {
         if let Some(tab) = self.tabs.get_mut(self.active) {
             tab.details.arrange(canvas, details);
         }
+        // A list closes once its box loses focus, however that happened.
+        if self
+            .history
+            .as_ref()
+            .is_some_and(|open| open.field != self.focus)
+        {
+            self.history = None;
+        }
+        self.arrange_history();
         self.line_up();
     }
 
@@ -3904,6 +4251,10 @@ impl Workspace {
 
         let mut caret = None;
         let home = self.home_shown();
+        let open_list = self
+            .history
+            .as_ref()
+            .and_then(|open| BarButton::history_of(open.field));
         match self.tabs.get_mut(self.active) {
             _ if home => self.home.draw(canvas, theme, focus == Focus::Grid),
             None => {}
@@ -3918,6 +4269,8 @@ impl Workspace {
                     find_count: layout.find_count,
                     filter_clear: layout.filter_clear,
                     find_clear: layout.find_clear,
+                    filter_history: layout.filter_history,
+                    find_history: layout.find_history,
                     chips: layout.chips,
                     histogram: layout.histogram,
                     grid: layout.grid,
@@ -3930,7 +4283,7 @@ impl Workspace {
                     theme,
                     Some(focus),
                     chips,
-                    (self.histogram_hover, self.button_hover),
+                    (self.histogram_hover, self.button_hover, open_list),
                 );
                 if self.show_details && tab.document().is_some() {
                     tab.details.draw(canvas, layout.details, theme);
@@ -3941,7 +4294,7 @@ impl Workspace {
             if let Some(tab) = self.tabs.get_mut(split.other) {
                 tab.request_rows(&waker);
                 let chips = (&self.other_chip_bar, self.other_chips.as_slice());
-                draw_pane(canvas, tab, &other, theme, None, chips, (None, None));
+                draw_pane(canvas, tab, &other, theme, None, chips, (None, None, None));
             }
             split.splitter.draw(canvas, theme, false);
             // The focused pane is marked, as in the Mac app.
@@ -3990,6 +4343,9 @@ impl Workspace {
 
         if self.show_sidebar {
             self.sidebar.draw(canvas, theme, focus == Focus::Sidebar);
+        }
+        if let Some(open) = &mut self.history {
+            open.list.draw(canvas, theme);
         }
         if let Some(panel) = &mut self.lookup {
             caret = Some(panel.draw(canvas, theme));
@@ -4075,6 +4431,8 @@ impl Workspace {
             (BarButton::Pause, layout.pause),
             (BarButton::ClearFilter, layout.filter_clear),
             (BarButton::ClearFind, layout.find_clear),
+            (BarButton::FilterHistory, layout.filter_history),
+            (BarButton::FindHistory, layout.find_history),
         ]
         .into_iter()
         .filter(|(_, rect)| rect.width() > 0.0)
@@ -5177,6 +5535,230 @@ mod tests {
         settle(&mut workspace, |workspace| {
             workspace.status().contains("Copied 1 row")
         });
+    }
+
+    /// What the open history list shows, headings and all.
+    fn history_labels(workspace: &Workspace) -> Vec<String> {
+        workspace
+            .history
+            .as_ref()
+            .map(|open| {
+                open.list
+                    .list
+                    .items
+                    .iter()
+                    .map(|item| match item {
+                        tv_ui::list_view::ListItem::Heading(text) => text.clone(),
+                        tv_ui::list_view::ListItem::Entry { label, .. } => label.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Runs a search in a box, as typing it and pressing Enter does.
+    fn search(workspace: &mut Workspace, field: Focus, text: &str) {
+        let key = if field == Focus::Find {
+            CTRL
+        } else {
+            CTRL_SHIFT
+        };
+        send(workspace, Event::KeyDown(Key::Char('F'), key));
+        type_text(workspace, text);
+        send(workspace, Event::KeyDown(Key::Enter, NONE));
+    }
+
+    /// The middle of the history list's row showing a label, or its right
+    /// end, where the pin is.
+    fn history_row(workspace: &Workspace, label: &str, at_pin: bool) -> Point {
+        let index = history_labels(workspace)
+            .iter()
+            .position(|each| each == label)
+            .unwrap();
+        let rect = workspace
+            .history
+            .as_ref()
+            .unwrap()
+            .list
+            .list
+            .item_rect(index)
+            .unwrap();
+        let x = if at_pin {
+            rect.right - 5.0
+        } else {
+            rect.left + 30.0
+        };
+        Point::new(x, rect.top + rect.height() / 2.0)
+    }
+
+    fn center(rect: Rect) -> Point {
+        Point::new(
+            rect.left + rect.width() / 2.0,
+            rect.top + rect.height() / 2.0,
+        )
+    }
+
+    #[test]
+    fn searches_are_remembered_and_the_history_list_runs_them() {
+        let (_dir, mut workspace) = opened(100);
+        search(&mut workspace, Focus::Filter, "message 5");
+        search(&mut workspace, Focus::Filter, "INFO");
+        assert_eq!(
+            workspace.settings().filter_history.recent,
+            ["INFO", "message 5"]
+        );
+        search(&mut workspace, Focus::Find, "message 9");
+        send(&mut workspace, Event::KeyDown(Key::F(3), NONE));
+        assert_eq!(
+            workspace.settings().find_history.recent,
+            ["message 9"],
+            "F3 again adds nothing"
+        );
+        assert!(
+            workspace.settings().filter_history.recent.len() == 2,
+            "each box has its own"
+        );
+
+        // Down in the filter box opens its list, and Enter runs a search.
+        send(&mut workspace, Event::KeyDown(Key::Char('F'), CTRL_SHIFT));
+        send(&mut workspace, Event::KeyDown(Key::Down, NONE));
+        settle(&mut workspace, |_| true);
+        assert_eq!(
+            history_labels(&workspace),
+            ["RECENT", "INFO", "message 5", "Clear history"]
+        );
+        send(&mut workspace, Event::KeyDown(Key::Down, NONE));
+        send(&mut workspace, Event::KeyDown(Key::Down, NONE));
+        send(&mut workspace, Event::KeyDown(Key::Enter, NONE));
+        assert!(
+            workspace.history.is_none(),
+            "running a search closes the list"
+        );
+        assert_eq!(workspace.tabs[0].filter_field.text(), "message 5");
+        assert_eq!(
+            workspace.settings().filter_history.recent,
+            ["message 5", "INFO"]
+        );
+        assert_eq!(workspace.focus, Focus::Filter, "focus stays in the box");
+
+        // The ▾ opens and closes it.
+        let arrow = center(workspace.layout.filter_history);
+        send(
+            &mut workspace,
+            Event::MouseDown(arrow, MouseButton::Left, NONE),
+        );
+        settle(&mut workspace, |_| true);
+        assert!(workspace.history.is_some());
+        send(
+            &mut workspace,
+            Event::MouseDown(arrow, MouseButton::Left, NONE),
+        );
+        assert!(workspace.history.is_none());
+
+        // A search's pin pins it, and its menu removes one.
+        send(
+            &mut workspace,
+            Event::MouseDown(arrow, MouseButton::Left, NONE),
+        );
+        settle(&mut workspace, |_| true);
+        let pin = history_row(&workspace, "INFO", true);
+        send(
+            &mut workspace,
+            Event::MouseDown(pin, MouseButton::Left, NONE),
+        );
+        settle(&mut workspace, |_| true);
+        assert_eq!(workspace.settings().filter_history.pinned, ["INFO"]);
+        assert_eq!(
+            history_labels(&workspace),
+            ["PINNED", "INFO", "RECENT", "message 5", "Clear history"]
+        );
+        let row = history_row(&workspace, "message 5", false);
+        send(
+            &mut workspace,
+            Event::MouseDown(row, MouseButton::Right, NONE),
+        );
+        settle(&mut workspace, |_| true);
+        let open = workspace
+            .row_menu
+            .as_ref()
+            .expect("the search's menu opened");
+        assert_eq!(open.label(), "Search");
+        choose(&mut workspace, 1);
+        assert!(workspace.settings().filter_history.recent.is_empty());
+        assert_eq!(
+            history_labels(&workspace),
+            ["PINNED", "INFO"],
+            "the list stays open"
+        );
+
+        // Typing narrows it, and Esc closes it without leaving the box.
+        workspace.settings.filter_history.add("message 77");
+        send(&mut workspace, Event::KeyDown(Key::Char('A'), CTRL));
+        type_text(&mut workspace, "mess");
+        assert_eq!(
+            history_labels(&workspace),
+            ["RECENT", "message 77", "Clear history"]
+        );
+        send(&mut workspace, Event::KeyDown(Key::Escape, NONE));
+        assert!(workspace.history.is_none());
+        assert_eq!(workspace.focus, Focus::Filter);
+
+        // A click elsewhere closes it, and goes on to what was clicked.
+        send(&mut workspace, Event::KeyDown(Key::Down, NONE));
+        let grid = workspace.grid_rect();
+        send(
+            &mut workspace,
+            Event::MouseDown(
+                Point::new(grid.left + 50.0, grid.top + 40.0),
+                MouseButton::Left,
+                NONE,
+            ),
+        );
+        assert!(workspace.history.is_none());
+        assert_eq!(workspace.focus, Focus::Grid);
+    }
+
+    #[test]
+    fn opening_the_other_box_list_or_moving_focus_closes_a_list() {
+        let (_dir, mut workspace) = opened(100);
+        search(&mut workspace, Focus::Filter, "INFO");
+        search(&mut workspace, Focus::Find, "message 9");
+        send(&mut workspace, Event::KeyDown(Key::Char('F'), CTRL_SHIFT));
+        send(&mut workspace, Event::KeyDown(Key::Down, NONE));
+        settle(&mut workspace, |_| true);
+        assert_eq!(
+            workspace.history.as_ref().map(|open| open.field),
+            Some(Focus::Filter)
+        );
+        // The find box's ▾ swaps it for the find box's list.
+        let arrow = center(workspace.layout.find_history);
+        send(
+            &mut workspace,
+            Event::MouseDown(arrow, MouseButton::Left, NONE),
+        );
+        settle(&mut workspace, |_| true);
+        assert_eq!(
+            workspace.history.as_ref().map(|open| open.field),
+            Some(Focus::Find)
+        );
+        assert_eq!(history_labels(&workspace)[1], "message 9");
+        // Tab moves on to the next box, which closes it.
+        send(&mut workspace, Event::KeyDown(Key::Tab, NONE));
+        settle(&mut workspace, |_| true);
+        assert!(workspace.history.is_none());
+        // Clear history keeps pins.
+        workspace.settings.find_history.toggle_pin("message 9");
+        workspace.settings.find_history.add("other");
+        send(&mut workspace, Event::KeyDown(Key::Char('F'), CTRL));
+        send(&mut workspace, Event::KeyDown(Key::Down, NONE));
+        settle(&mut workspace, |_| true);
+        let clear = history_row(&workspace, "Clear history", false);
+        send(
+            &mut workspace,
+            Event::MouseDown(clear, MouseButton::Left, NONE),
+        );
+        assert_eq!(workspace.settings().find_history.pinned, ["message 9"]);
+        assert!(workspace.settings().find_history.recent.is_empty());
     }
 
     fn retype_theme_box(workspace: &mut Workspace, text: &str) {

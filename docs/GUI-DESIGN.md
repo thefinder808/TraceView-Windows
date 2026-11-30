@@ -206,7 +206,7 @@ The launch figure has no log open. A log with a cached index adds about 50-110 m
 - **Tabs.** Logs open from the Open dialog, which takes several files at once, from drag and drop, or from the command line. Ctrl+Tab and Ctrl+1-9 switch tabs. Ctrl+W or a middle-click closes one.
 - **Menu bar.** File, Edit, View and Tools, all usable from the keyboard with Alt or F10.
 - **Filter** (Ctrl+Shift+F). Takes words, "quoted phrases", `/regex/`, `level:`, `component:`, `thread:`, `from:` and `to:`. The old filter stays on screen until a new one finishes.
-- **Find** (Ctrl+F, F3, Shift+F3). Matching rows are highlighted and counted, as in "3 of 120", which also covers CMTrace's Highlight. Ctrl+E and Ctrl+Shift+E jump between errors. Later, ▲ and ▼ buttons beside the box did what Shift+F3 and F3 do, leaving focus in the box. Later still, the Filter and Find boxes got a × at their right end while they have text. It empties the box, which for Filter shows every row again, and moves focus there, ready for new text. The text stops short of it, and a screen reader reads it right after its box.
+- **Find** (Ctrl+F, F3, Shift+F3). Matching rows are highlighted and counted, as in "3 of 120", which also covers CMTrace's Highlight. Ctrl+E and Ctrl+Shift+E jump between errors. Later, ▲ and ▼ buttons beside the box did what Shift+F3 and F3 do, leaving focus in the box. Later still, the Filter and Find boxes got a × at their right end while they have text. It empties the box, which for Filter shows every row again, and moves focus there, ready for new text. The text stops short of it, and a screen reader reads it right after its box. Later, a ▾ beside it opened [each box's history](#search-history).
 - **Details pane.** Shows the selected row's fields and whole message, and what Windows says its error codes mean. Later, [its text could be selected and scrolled](#copying-messages-and-details-text).
 - **Error Lookup** (Ctrl+L). Takes a code or a pasted log line, and opens with the selected row's first code.
 - **Live tail.**
@@ -546,6 +546,17 @@ The RDP window was minimized for these frame times, so they leave out presenting
 - **The grid keeps the keyboard.** Arrows and Page Up and Down still move through rows after a click in the pane, which shows the next row and drops the selection. Esc, or a click anywhere else, drops it too.
 - **A message too long for the pane scrolls,** with the mouse wheel over the pane and a scroll bar beside it. Dragging a selection past the top or bottom scrolls on. Before, the pane cut a long message off after about seven lines, with no way to see the rest.
 - **The message wraps where Windows would wrap it,** so it looks as it did. It's drawn a line at a time, which is what lets a point in the pane be turned into a place in the text.
+
+## Search history
+
+- **The Filter and Find boxes each keep a history:** the last 20 searches run in them, and up to 50 pinned ones. A search is kept when it runs, which is Enter in either box, and F3, Shift+F3 or ▲ and ▼ for Find, not as it's typed. Running one again moves it back to the top, so it's never listed twice.
+- **A ▾ at each box's right end opens its list,** as Down or Alt and Down do in the box, the keys of Windows' own drop-down lists. It doesn't open by itself when a box gets focus, so Ctrl+F never covers the grid.
+- **Pinned searches come first, then recent ones,** under PINNED and RECENT headings, with Clear history at the end, which keeps the pins. Typing after the list opens narrows it to searches with that text in them. Opening it shows every search, so the ▾ never hides one behind what's already in the box.
+- **Choosing a search puts it in the box and runs it.** Up and Down move through the list and Enter chooses, while every other key still types in the box. Esc, Alt and Up, or a click anywhere else closes it.
+- **Each search has a pin button at its right end,** drawn on pinned searches and on the one under the mouse or selected. A right-click, or the menu key, opens a menu with Pin or Unpin and Remove from history.
+- **Pins aren't filter presets.** A preset has a name, keeps the severity chip, and is chosen from the command palette. A pin is the box's text, a click away. Merging the two would have made each harder to use.
+- **History is saved with the settings,** so it's there next time. Searches can hold user names, host names and addresses, so the README says so where it lists what TraceView writes. Keeping only pins and forgetting the rest at exit was the other choice.
+- **Screen readers** hear the ▾ as "Filter history" or "Find history" after its box, which reads as expanded while its list is open. The list reads as a list with its headings, and the selected search takes focus.
 
 ## After 0.12.0
 

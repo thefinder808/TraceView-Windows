@@ -82,8 +82,10 @@ const ROW_MENU_ID: NodeId = NodeId(35);
 const FIRST_ROW_MENU_ITEM_ID: u64 = 760;
 const FIRST_SIDEBAR_ID: u64 = 10_000;
 const HOME_ID: NodeId = NodeId(36);
-/// The find buttons and the pause button, in [`BarButton::ALL`]'s order.
+/// The buttons in [`BarButton::ALL`]'s order, which take up to 44.
 const FIRST_BAR_BUTTON_ID: u64 = 38;
+const HISTORY_LIST_ID: NodeId = NodeId(45);
+const FIRST_HISTORY_ID: u64 = 800_000;
 const HOME_LIST_ID: NodeId = NodeId(37);
 const FIRST_HOME_BUTTON_ID: u64 = 780;
 /// The start page lists a folder's logs, up to 500, and a few more besides.
@@ -601,7 +603,7 @@ fn row_menu_nodes(open: &RowMenu, scale: f32, nodes: &mut Vec<(NodeId, Node)>) -
         nodes.push((id, node));
     }
     let mut node = Node::new(Role::Menu);
-    node.set_label("Row");
+    node.set_label(open.label());
     node.set_bounds(physical(menu.rect(), scale));
     node.set_children(children);
     nodes.push((ROW_MENU_ID, node));
@@ -940,39 +942,59 @@ pub fn build(workspace: &Workspace, scale: f32) -> TreeUpdate {
 
     // The active tab: its boxes, grid and details.
     let mut grid_focus = GRID_ID;
+    let mut history_focus = None;
     if workspace.home_shown() {
         grid_focus = home_nodes(&workspace.home, scale, &mut nodes);
         window_children.push(HOME_ID);
     } else if let Some(tab) = workspace.active_tab() {
         if tab.document().is_some() {
-            for (id, label, text, rect, clear) in [
+            for (id, label, text, rect, field) in [
                 (
                     FILTER_ID,
                     "Filter",
                     tab.filter_field.text(),
                     workspace.filter_rect(),
-                    BarButton::ClearFilter,
+                    Focus::Filter,
                 ),
                 (
                     FIND_ID,
                     "Find",
                     tab.find_field.text(),
                     workspace.find_rect(),
-                    BarButton::ClearFind,
+                    Focus::Find,
                 ),
             ] {
+                let open = workspace
+                    .history
+                    .as_ref()
+                    .filter(|open| open.field == field);
                 let mut node = Node::new(Role::TextInput);
                 node.set_label(label);
                 node.set_value(text);
                 node.set_bounds(physical(rect, scale));
+                node.set_expanded(open.is_some());
                 node.add_action(Action::Focus);
                 nodes.push((id, node));
                 window_children.push(id);
-                // A box's × comes right after it, while it shows.
-                if let Some((_, rect)) = workspace.bar_buttons().find(|(each, _)| *each == clear) {
-                    let (id, node) = bar_button_node(clear, rect, false, scale);
-                    nodes.push((id, node));
-                    window_children.push(id);
+                // A box's × and ▾ come right after it, while they show.
+                for (button, rect) in workspace.bar_buttons() {
+                    if button.field() == Some(field) {
+                        let (id, node) = bar_button_node(button, rect, false, scale);
+                        nodes.push((id, node));
+                        window_children.push(id);
+                    }
+                }
+                // Then its history list, while it's open.
+                if let Some(open) = open {
+                    let (ids, selected) =
+                        list_nodes(&open.list.list, FIRST_HISTORY_ID, scale, &mut nodes);
+                    history_focus = selected;
+                    let mut list = Node::new(Role::List);
+                    list.set_label(format!("{label} history"));
+                    list.set_children(ids);
+                    list.set_bounds(physical(open.list.rect(), scale));
+                    nodes.push((HISTORY_LIST_ID, list));
+                    window_children.push(HISTORY_LIST_ID);
                 }
             }
         }
@@ -1202,8 +1224,8 @@ pub fn build(workspace: &Workspace, scale: f32) -> TreeUpdate {
             _ if workspace.palette.is_some() => PALETTE_FIELD_ID,
             _ if workspace.lookup.is_some() => LOOKUP_FIELD_ID,
             Focus::Sidebar if workspace.show_sidebar => sidebar_focus,
-            Focus::Filter if has_fields => FILTER_ID,
-            Focus::Find if has_fields => FIND_ID,
+            Focus::Filter if has_fields => history_focus.unwrap_or(FILTER_ID),
+            Focus::Find if has_fields => history_focus.unwrap_or(FIND_ID),
             _ => grid_focus,
         });
     TreeUpdate {
@@ -1261,6 +1283,14 @@ pub fn act(workspace: &mut Workspace, request: &ActionRequest, commands: &mut Co
             } else if let Some(choice) = home_choice(workspace, target) {
                 if request.action == Action::Click {
                     workspace.home_chose(choice, commands);
+                }
+            } else if let Some(index) = workspace
+                .history
+                .as_ref()
+                .and_then(|open| in_range(target, FIRST_HISTORY_ID, open.list.list.items.len()))
+            {
+                if request.action == Action::Click {
+                    workspace.press_history_item(index, commands);
                 }
             } else if let Some(row) = row_from_id(target) {
                 if let Some(tab) = workspace.active_tab_mut() {
@@ -1388,6 +1418,76 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         (dir, workspace)
+    }
+
+    #[test]
+    fn a_box_history_list_reads_as_a_list_after_its_box() {
+        let (_dir, mut workspace) = opened();
+        let mut commands = Commands::default();
+        for text in ["disk full 1", "level:error"] {
+            workspace.run_command(super::super::workspace::command::FILTER, &mut commands);
+            for character in text.chars() {
+                workspace.event(
+                    Event::Char(character),
+                    &mut RecordingCanvas::new(),
+                    &mut commands,
+                );
+            }
+            workspace.event(
+                Event::KeyDown(Key::Enter, Modifiers::default()),
+                &mut RecordingCanvas::new(),
+                &mut commands,
+            );
+        }
+        workspace.event(
+            Event::KeyDown(Key::Down, Modifiers::default()),
+            &mut RecordingCanvas::new(),
+            &mut commands,
+        );
+        workspace.draw(
+            &mut RecordingCanvas::new(),
+            (1000.0, 600.0),
+            1.0,
+            &mut commands,
+        );
+        let update = build(&workspace, 1.0);
+        let history_button = NodeId(FIRST_BAR_BUTTON_ID + 5);
+        assert_eq!(
+            node(&update, history_button).label(),
+            Some("Filter history")
+        );
+        assert_eq!(node(&update, FILTER_ID).is_expanded(), Some(true));
+        let list = node(&update, HISTORY_LIST_ID);
+        assert_eq!(list.label(), Some("Filter history"));
+        let labels: Vec<&str> = list
+            .children()
+            .iter()
+            .map(|id| node(&update, *id).label().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            labels,
+            ["RECENT", "level:error", "disk full 1", "Clear history"]
+        );
+        // Down selects a search, which takes focus, and clicking it runs it.
+        workspace.event(
+            Event::KeyDown(Key::Down, Modifiers::default()),
+            &mut RecordingCanvas::new(),
+            &mut commands,
+        );
+        let update = build(&workspace, 1.0);
+        assert_eq!(update.focus, NodeId(FIRST_HISTORY_ID + 1));
+        act(
+            &mut workspace,
+            &ActionRequest {
+                action: Action::Click,
+                target_tree: TreeId::ROOT,
+                target_node: NodeId(FIRST_HISTORY_ID + 2),
+                data: None,
+            },
+            &mut commands,
+        );
+        assert!(workspace.history.is_none());
+        assert_eq!(workspace.tabs[0].filter_field.text(), "disk full 1");
     }
 
     #[test]

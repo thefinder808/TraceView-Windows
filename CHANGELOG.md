@@ -10,6 +10,11 @@ Each release's changes, newest first. Versions follow [Semantic Versioning](http
 - A message too long for the details pane scrolls, with the mouse wheel or the scroll bar beside it. Before, the pane cut it off after about seven lines.
 - Right-clicking a row offers Copy message first, which copies only the message of each selected row, without its time, level and other columns. It's also Edit > Copy messages, and Ctrl+Shift+C. Copy rows (Ctrl+C) still copies every shown column.
 
+**Searching**
+
+- The Filter and Find boxes remember the searches run in them. A ▾ at the end of each box, or Down in the box, lists them: pinned ones first, then the last 20. Choosing one runs it again, and typing narrows the list.
+- A pin beside each search keeps it at the top of the list, and a right-click removes one. Clear history forgets the recent ones and keeps the pins. History is saved in TraceView's settings file, as plain text.
+
 ## 0.15.1
 
 Rows too long for the window now scroll sideways, so their ends can be read in the grid. Still a beta, tested on Windows 11.

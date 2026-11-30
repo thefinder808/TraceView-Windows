@@ -855,6 +855,80 @@ fn the_details_pane_wraps_scrolls_and_selects_its_message() {
 }
 
 #[test]
+fn the_filter_box_history_drops_down_with_its_pins() {
+    let (_dir, mut workspace) = opened(ThemeChoice::Fixed(&Theme::CLASSIC));
+    render(&mut workspace, "history-start", 96.0, |workspace| {
+        workspace.tabs[0].document().is_some()
+    });
+    let ctrl_shift = Modifiers {
+        ctrl: true,
+        shift: true,
+        alt: false,
+    };
+    for text in ["level:error", "policy", "download failed"] {
+        send(&mut workspace, Event::KeyDown(Key::Char('F'), ctrl_shift));
+        for character in text.chars() {
+            send(&mut workspace, Event::Char(character));
+        }
+        send(&mut workspace, Event::KeyDown(Key::Enter, NONE));
+    }
+    // Down opens the list, and the menu key pins the search selected in it.
+    send(&mut workspace, Event::KeyDown(Key::Down, NONE));
+    render(&mut workspace, "history-open", 96.0, |_| true);
+    send(&mut workspace, Event::KeyDown(Key::Down, NONE));
+    send(&mut workspace, Event::KeyDown(Key::Down, NONE));
+    send(&mut workspace, Event::KeyDown(Key::Down, NONE));
+    send(&mut workspace, Event::KeyDown(Key::Menu, NONE));
+    send(&mut workspace, Event::KeyDown(Key::Enter, NONE));
+    assert_eq!(workspace.settings().filter_history.pinned, ["level:error"]);
+    send(&mut workspace, Event::KeyDown(Key::Up, NONE));
+    send(&mut workspace, Event::KeyDown(Key::Up, NONE));
+    let frame = render(&mut workspace, "history-pinned", 96.0, |_| true);
+    let theme = workspace.theme();
+    let list = workspace.history.as_ref().unwrap().list.rect();
+
+    // It hangs from the filter box, as wide as it, over the grid.
+    let filter = workspace.filter_rect();
+    assert_eq!(
+        (list.left, list.right, list.top),
+        (filter.left, filter.right, filter.bottom)
+    );
+    assert_eq!(frame.at(list.left, list.top + 10.0), theme.border);
+    assert_eq!(
+        frame.at(list.right - 40.0, list.bottom - 4.0),
+        theme.panel_background
+    );
+    // The pinned search's pin is drawn at its row's right end, in the accent color.
+    let pinned_row = Rect::new(
+        list.right - 28.0,
+        list.top + 24.0,
+        list.right - 2.0,
+        list.top + 46.0,
+    );
+    let mut accent = false;
+    let mut y = pinned_row.top;
+    while y < pinned_row.bottom {
+        accent |= (0..26).any(|x| frame.at(pinned_row.left + x as f32, y) == theme.accent);
+        y += 1.0;
+    }
+    assert!(accent, "no pin drawn");
+    // Both boxes show their ▾.
+    for button in [
+        super::workspace::BarButton::FilterHistory,
+        super::workspace::BarButton::FindHistory,
+    ] {
+        let (_, rect) = workspace
+            .bar_buttons()
+            .find(|(each, _)| *each == button)
+            .unwrap();
+        assert!(
+            frame.has_ink(rect, theme.input_background)
+                || frame.has_ink(rect, theme.hover_background)
+        );
+    }
+}
+
+#[test]
 fn rows_fit_their_font_at_every_size() {
     let (_dir, mut workspace) = opened(ThemeChoice::Fixed(&Theme::CLASSIC));
     render(&mut workspace, "fonts-default", 96.0, |workspace| {

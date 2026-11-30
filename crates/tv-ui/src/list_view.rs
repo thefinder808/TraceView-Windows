@@ -98,6 +98,10 @@ pub struct ListView {
     grab: Option<f32>,
     /// The last mouse position, to keep hover right when rows scroll under it.
     pointer: Option<Point>,
+    /// Room kept clear at each entry's right end, for a button drawn there.
+    trailing: f32,
+    /// What the list is drawn on, if not the sidebar's color.
+    background: Option<Color>,
 }
 
 /// Shortens `text` to fit `width`, ending it with an ellipsis. Text that fits
@@ -205,6 +209,17 @@ impl ListView {
     /// It doesn't scroll, so the app can call it every frame.
     pub fn select_id(&mut self, id: Option<u32>) {
         self.selected = id.and_then(|id| self.items.iter().position(|item| item.id() == Some(id)));
+    }
+
+    /// Keeps `width` at each entry's right end clear of its text, for a
+    /// button its owner draws there.
+    pub fn set_trailing(&mut self, width: f32) {
+        self.trailing = width.max(0.0);
+    }
+
+    /// Draws the list on another color than the sidebar's, as for a popup.
+    pub fn set_background(&mut self, color: Color) {
+        self.background = Some(color);
     }
 
     pub fn hovered(&self) -> Option<usize> {
@@ -409,7 +424,10 @@ impl ListView {
     /// Draws the list. Without focus, the selected entry is drawn in a quieter
     /// color, as Windows does.
     pub fn draw(&self, canvas: &mut dyn Canvas, theme: &Theme, focused: bool) {
-        canvas.fill_rect(self.area, theme.sidebar_background);
+        canvas.fill_rect(
+            self.area,
+            self.background.unwrap_or(theme.sidebar_background),
+        );
         canvas.push_clip(self.body);
         for index in self.visible_items() {
             let Some(rect) = self.item_rect(index) else {
@@ -476,7 +494,7 @@ impl ListView {
         let mut text = Rect::new(
             rect.left + ENTRY_INDENT,
             rect.top,
-            rect.right - RIGHT_PADDING,
+            (rect.right - RIGHT_PADDING - self.trailing).max(rect.left + ENTRY_INDENT),
             rect.bottom,
         );
         if let Some(color) = swatch {
