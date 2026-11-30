@@ -4,6 +4,10 @@ Each release's changes, newest first. Versions follow [Semantic Versioning](http
 
 ## Unreleased
 
+**Reading logs**
+
+- The pointer turns into an I-beam over text that can be selected or typed in: the details pane's message, the filter and find boxes, and the box in the command palette and other panels.
+
 **Updates**
 
 - Help > Check for updates no longer says "the installed copy couldn't be moved aside: Access is denied" when the check at launch had already installed the new version in the same window.

@@ -546,6 +546,7 @@ The RDP window was minimized for these frame times, so they leave out presenting
 - **The grid keeps the keyboard.** Arrows and Page Up and Down still move through rows after a click in the pane, which shows the next row and drops the selection. Esc, or a click anywhere else, drops it too.
 - **A message too long for the pane scrolls,** with the mouse wheel over the pane and a scroll bar beside it. Dragging a selection past the top or bottom scrolls on. Before, the pane cut a long message off after about seven lines, with no way to see the rest.
 - **The message wraps where Windows would wrap it,** so it looks as it did. It's drawn a line at a time, which is what lets a point in the pane be turned into a place in the text.
+- **The pointer turns into an I-beam over text that can be selected or typed in,** as over Windows' own text: the details pane's message, the filter and find boxes but not their ▾ and ×, and the box of an open palette or panel. A selection dragged past the text keeps it until the button's let go. The rows, the lines above the message and menus keep the arrow, as a click there picks a whole row or an item. It came later: TraceView draws its own controls, so Windows can't tell where text is, and the window only knew the arrow and the resize arrows. The workspace picks the shape in one place, `pointer_shape`, after each mouse event.
 
 ## Search history
 
