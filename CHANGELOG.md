@@ -2,7 +2,9 @@
 
 Each release's changes, newest first. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.16.1
+
+The pointer turns into an I-beam over text you can select or type in, and updates no longer fail with "couldn't be moved aside: Access is denied". Still a beta, tested on Windows 11.
 
 **Reading logs**
 
@@ -12,7 +14,7 @@ Each release's changes, newest first. Versions follow [Semantic Versioning](http
 
 - Help > Check for updates no longer says "the installed copy couldn't be moved aside: Access is denied" when the check at launch had already installed the new version in the same window.
 - An update no longer fails with that message while a TraceView window started before an earlier update is still open.
-- The update to this version still runs the version before's code, so it may show the message once, but it installs anyway.
+- The update to 0.16.1 still runs 0.16.0's code, so it may show the message once, but it installs anyway. Restart TraceView to run 0.16.1.
 
 ## 0.16.0
 
