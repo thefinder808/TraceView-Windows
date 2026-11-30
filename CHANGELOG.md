@@ -15,6 +15,10 @@ Each release's changes, newest first. Versions follow [Semantic Versioning](http
 - The Filter and Find boxes remember the searches run in them. A ▾ at the end of each box, or Down in the box, lists them: pinned ones first, then the last 20. Choosing one runs it again, and typing narrows the list.
 - A pin beside each search keeps it at the top of the list, and a right-click removes one. Clear history forgets the recent ones and keeps the pins. History is saved in TraceView's settings file, as plain text.
 
+**Live tail**
+
+- Edit > Watch for matches... watches a tab for new rows that match a search, as in `exit code` or `level:error`. When one arrives while you're in another window, a Windows notification shows the row and the taskbar button flashes. Choosing the notification brings TraceView back to that row. At most one notification per tab every 10 seconds, and rows the log had before the watch started never count.
+
 ## 0.15.1
 
 Rows too long for the window now scroll sideways, so their ends can be read in the grid. Still a beta, tested on Windows 11.

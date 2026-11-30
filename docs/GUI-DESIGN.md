@@ -558,6 +558,18 @@ The RDP window was minimized for these frame times, so they leave out presenting
 - **History is saved with the settings,** so it's there next time. Searches can hold user names, host names and addresses, so the README says so where it lists what TraceView writes. Keeping only pins and forgetting the rest at exit was the other choice.
 - **Screen readers** hear the ▾ as "Filter history" or "Find history" after its box, which reads as expanded while its list is open. The list reads as a list with its headings, and the selected search takes focus.
 
+## Watching for matches
+
+- **Edit > Watch for matches... watches a tab for new rows that match,** in the filter box's syntax, as in `exit code` or `level:error`, while live tail adds them. It's for waiting on an install or a policy while doing something else. It asks in the command palette, starting with the find box's text, and offers the filter and find boxes' searches, pinned ones first.
+- **Only new rows count.** Rows the tab had when the watch started never alert, and each new row alerts once. A log that rolls over to a new file starts again from that file's first row.
+- **While TraceView isn't the window in front,** a new match shows a Windows notification, titled with the pattern and the tab, as `exit code in AppEnforce.log (PC01)`, with the row's message, and the taskbar button flashes until TraceView is back. Choosing the notification brings TraceView forward on that tab, with the row selected. While TraceView is in front, there's no notification, as the status bar already shows the count.
+- **At most one notification per tab every 10 seconds.** Matches in between are counted into the next, which ends "…and 12 more".
+- **The status bar says what a tab is watching for,** and how many new rows matched. Each tab has its own watch, a merged tab included, and the same menu item, then named Stop watching, ends it. Watches aren't saved, so one ends with its tab.
+- **The row's text is in the notification,** since seeing "exit code 1603" at a glance is the point. Windows decides whether notifications show on the lock screen, and keeps them in its notification history until they're cleared. Counts alone were the other choice.
+- **Notifications come through the notification area,** which Windows 10 and 11 show as ordinary notifications, so a portable copy gets them too. Windows' newer notifications need an app identity set on a Start menu shortcut, which a portable copy doesn't have. While a notification is up, TraceView has an icon in the notification area, which goes once TraceView is back in front.
+
+**Not covered by automation:** how a notification looks, and choosing one. A test that shows a real one runs only when asked, with `cargo test -p tv-platform -- --ignored notification`.
+
 ## After 0.12.0
 
 **Updates,** for the copy `traceview setup` installs. [ARCHITECTURE.md](ARCHITECTURE.md#updates) has how they work, and [SECURITY.md](../SECURITY.md) what's checked.

@@ -3,6 +3,7 @@
 //! only connects the workspace to the window and renderer.
 
 mod accessibility;
+mod alerts;
 mod app;
 #[cfg(feature = "bench")]
 mod bench;

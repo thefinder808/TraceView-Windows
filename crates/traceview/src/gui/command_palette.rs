@@ -29,6 +29,8 @@ pub enum Action {
     Rebind(u32),
     /// Puts every shortcut back to its default.
     ResetKeys,
+    /// Watches the tab for new rows matching this.
+    Watch(String),
     /// A hint that does nothing when chosen.
     Nothing,
 }
@@ -46,6 +48,8 @@ pub enum Mode {
     Keys,
     /// Lists this PC's event logs, to open one.
     EventLogs,
+    /// Asks what to watch the tab for, offering the boxes' searches.
+    Watch,
 }
 
 /// What happened, for the workspace to act on.
@@ -110,6 +114,9 @@ impl CommandPalette {
             Mode::Font(Target::Window) => "Type to find a font",
             Mode::Keys => "Type to find a command, then press Enter to change its shortcut",
             Mode::EventLogs => "Type to find an event log, such as System or TaskScheduler",
+            Mode::Watch => {
+                "Watch for new rows matching, as in the filter box: exit code level:error"
+            }
         }
     }
 
@@ -123,6 +130,7 @@ impl CommandPalette {
             Mode::Font(Target::Window) => "Choose the window font",
             Mode::Keys => "Keyboard shortcuts",
             Mode::EventLogs => "Open an event log",
+            Mode::Watch => "Watch for matches",
         }
     }
 
@@ -194,6 +202,25 @@ impl CommandPalette {
                 }
                 None => self.everything.clone(),
             },
+            Mode::Watch => {
+                // What's typed comes first, then searches from the boxes.
+                let text = query.trim();
+                let mut listed = Vec::new();
+                if !text.is_empty() {
+                    listed.push(match super::search::parse(text) {
+                        Ok(_) => (
+                            PaletteItem::new(&format!("Watch for {text}"), "", "Enter", 0),
+                            Action::Watch(text.to_string()),
+                        ),
+                        Err(error) => (
+                            PaletteItem::new(&format!("{text}: {error}"), "", "", 0),
+                            Action::Nothing,
+                        ),
+                    });
+                }
+                listed.extend(self.everything.iter().cloned());
+                listed
+            }
             Mode::Font(_) | Mode::Keys | Mode::EventLogs => self.everything.clone(),
         };
         let (mut items, actions): (Vec<PaletteItem>, Vec<Action>) = listed.into_iter().unzip();

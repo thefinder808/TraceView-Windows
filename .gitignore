@@ -6,3 +6,5 @@
 /dist/
 target-agent-*/
 /.claude/
+# Feature ideas kept on this PC only.
+/FeatureIdeas.md

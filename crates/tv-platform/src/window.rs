@@ -3,7 +3,7 @@
 //! nothing that pumps messages, like a modal dialog, happens while the app's state
 //! is borrowed, so re-entrant window messages can't conflict with it.
 
-use crate::{file_types, input, shell, Waker};
+use crate::{file_types, input, notify, shell, Waker};
 use accesskit::{ActionHandler, ActionRequest, ActivationHandler, TreeUpdate};
 use accesskit_windows::Adapter;
 use std::cell::{Cell, RefCell};
@@ -130,6 +130,15 @@ pub enum Command {
         text: String,
         command: u32,
     },
+    /// Tells the person something happened while they look elsewhere: a
+    /// Windows notification, and the taskbar button flashing. It does
+    /// nothing while the window is the one in front. Choosing the
+    /// notification brings the window forward, and the handler hears
+    /// [`Handler::alert_chosen`].
+    Alert {
+        title: String,
+        text: String,
+    },
     Close,
 }
 
@@ -195,6 +204,9 @@ pub trait Handler {
     /// OK was chosen in a [`Command::Confirm`] box, which asked to go ahead
     /// with `command`.
     fn confirmed(&mut self, command: u32, commands: &mut Commands);
+    /// The notification from a [`Command::Alert`] was chosen, and the window
+    /// brought to the front.
+    fn alert_chosen(&mut self, commands: &mut Commands);
     fn accessibility_tree(&mut self) -> TreeUpdate;
     fn accessibility_action(&mut self, request: ActionRequest, commands: &mut Commands);
 }
@@ -214,6 +226,8 @@ struct State {
     ime_position: Cell<Point>,
     /// The pointer shape the app asked for.
     cursor: Cell<Cursor>,
+    /// Whether an alert put an icon in the notification area.
+    tray_icon: Cell<bool>,
 }
 
 /// Runs on UI Automation's threads, so it only queues requests for the UI thread.
@@ -381,6 +395,15 @@ impl State {
                         });
                     }
                 }
+                Command::Alert { title, text } => {
+                    let hwnd = self.hwnd.get();
+                    if !notify::is_in_front(hwnd) {
+                        notify::flash(hwnd);
+                        if notify::show(hwnd, &title, &text) {
+                            self.tray_icon.set(true);
+                        }
+                    }
+                }
                 Command::SetImePosition(point) => self.ime_position.set(point),
                 Command::SetCursor(cursor) => {
                     self.cursor.set(cursor);
@@ -439,6 +462,14 @@ impl State {
             };
             let _ = ImmSetCandidateWindow(context, &candidate);
             let _ = ImmReleaseContext(hwnd, context);
+        }
+    }
+
+    /// Takes away the icon an alert put in the notification area, once the
+    /// person is back.
+    fn hide_tray_icon(&self) {
+        if self.tray_icon.replace(false) {
+            notify::hide(self.hwnd.get());
         }
     }
 
@@ -681,7 +712,18 @@ unsafe extern "system" fn window_proc(
                 handler.system_theme_changed(dark, contrast, commands);
             });
         }
-        WM_SETFOCUS => state.set_window_focus(true),
+        WM_SETFOCUS => {
+            state.hide_tray_icon();
+            state.set_window_focus(true);
+        }
+        notify::WM_TRAY => {
+            if notify::chosen(lparam) {
+                state.hide_tray_icon();
+                notify::bring_to_front(hwnd);
+                state.with_handler(|handler, commands| handler.alert_chosen(commands));
+            }
+            return LRESULT(0);
+        }
         WM_KILLFOCUS => state.set_window_focus(false),
         WM_GETOBJECT => {
             if let Some(result) = state.get_object(wparam, lparam) {
@@ -704,6 +746,7 @@ unsafe extern "system" fn window_proc(
             return LRESULT(0);
         }
         WM_DESTROY => {
+            state.hide_tray_icon();
             // SAFETY: takes an exit code, and only posts WM_QUIT to this thread.
             unsafe { PostQuitMessage(0) };
             return LRESULT(0);
@@ -767,6 +810,7 @@ pub fn run(
         high_surrogate: Cell::new(None),
         ime_position: Cell::new(Point::default()),
         cursor: Cell::new(Cursor::Arrow),
+        tray_icon: Cell::new(false),
     });
     let state_pointer: *const State = &raw const *state;
 

@@ -232,6 +232,12 @@ impl Handler for App {
         commands.accessibility_changed();
     }
 
+    fn alert_chosen(&mut self, commands: &mut Commands) {
+        self.workspace.alert_chosen(commands);
+        commands.redraw();
+        commands.accessibility_changed();
+    }
+
     fn confirmed(&mut self, command: u32, commands: &mut Commands) {
         self.workspace.run_command(command, commands);
         commands.redraw();
