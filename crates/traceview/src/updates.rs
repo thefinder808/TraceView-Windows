@@ -150,18 +150,19 @@ fn mark_checked() {
     }
 }
 
-/// Removes what an earlier update left beside the installed copy: the copy
-/// it replaced, which may still have been running, and any download it
-/// didn't finish.
+/// Removes what earlier updates left beside the installed copy: the copies
+/// they replaced, and any download not finished. A copy that's still
+/// running can't be deleted, so it's left for a later launch.
 pub fn clean_up(installed: &Path) {
     let Some(folder) = installed.parent() else {
         return;
     };
-    let _ = fs::remove_file(folder.join("traceview.exe.old"));
     if let Ok(entries) = fs::read_dir(folder) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            if name.starts_with("traceview.exe.") && name.ends_with(".download") {
+            if name.starts_with("traceview.exe.")
+                && (name.ends_with(".download") || name.ends_with(".old"))
+            {
                 let _ = fs::remove_file(entry.path());
             }
         }
@@ -240,8 +241,7 @@ fn check_github(installed: Option<&Path>, signed_by: &Signer) -> Result<Outcome,
     let Some(installed) = installed else {
         return Ok(Outcome::Available(version));
     };
-    // Already put in place by an earlier check while this one kept running.
-    if platform::file_version(installed).is_some_and(|there| there >= listed.version) {
+    if already_installed(installed, &listed, platform::file_version) {
         return Ok(Outcome::Installed(version));
     }
     let bytes = download(
@@ -263,6 +263,22 @@ fn check_github(installed: Option<&Path>, signed_by: &Signer) -> Result<Outcome,
     Ok(Outcome::Installed(version))
 }
 
+/// Whether `installed` is already this release, or a newer one, as when an
+/// earlier check put it in place while this copy kept running. Its bytes are
+/// compared too, as Windows reads the version of the file a process was
+/// started from out of the running copy, not the file now on disk.
+fn already_installed(
+    installed: &Path,
+    listed: &Listed,
+    version_of: impl Fn(&Path) -> Option<[u16; 3]>,
+) -> bool {
+    version_of(installed).is_some_and(|there| there >= listed.version)
+        || fs::read(installed)
+            .ok()
+            .and_then(|bytes| sha256(&bytes).ok())
+            .is_some_and(|sha| sha == listed.sha256)
+}
+
 fn sha256(bytes: &[u8]) -> Result<String, String> {
     platform::sha256_hex(bytes)
 }
@@ -271,7 +287,7 @@ fn sha256(bytes: &[u8]) -> Result<String, String> {
 /// written beside it, then kept open so nothing else can change it while
 /// it's checked and renamed into place. The copy it replaces is renamed
 /// aside, as Windows lets a running EXE be renamed but not replaced, and is
-/// deleted at a later launch.
+/// deleted at a later launch, once nothing runs it.
 pub fn install(
     bytes: &[u8],
     listed: &Listed,
@@ -351,14 +367,23 @@ fn write_and_swap(
     swap(installed, fresh, &held)
 }
 
+/// The first free name for a copy renamed aside, as `traceview.exe.1.old`.
+/// Each gets its own, since one an earlier update renamed aside may still be
+/// running, and Windows won't rename a file over a running EXE.
+fn old_copy(folder: &Path) -> PathBuf {
+    (1u32..)
+        .map(|n| folder.join(format!("traceview.exe.{n}.old")))
+        .find(|path| !path.exists())
+        .expect("a free name")
+}
+
 /// Renames the installed copy aside, then the checked download into its
 /// place, putting the old one back if that fails.
 fn swap(installed: &Path, fresh: &Path, _held: &File) -> Result<(), String> {
     let folder = installed
         .parent()
         .ok_or("the installed copy has no folder")?;
-    let old = folder.join("traceview.exe.old");
-    let _ = fs::remove_file(&old);
+    let old = old_copy(folder);
     fs::rename(installed, &old)
         .map_err(|error| format!("the installed copy couldn't be moved aside: {error}"))?;
     if let Err(error) = fs::rename(fresh, installed) {
@@ -484,12 +509,55 @@ FB554ACD8C2837757844EC85D75BD83224C70AD19EB45E1CA911FF0F79946D14  TraceView-0.13
         .unwrap();
         assert_eq!(fs::read(&installed).unwrap(), b"new version");
         assert_eq!(
-            fs::read(dir.path().join("traceview.exe.old")).unwrap(),
+            fs::read(dir.path().join("traceview.exe.1.old")).unwrap(),
             b"old version"
         );
         // A later launch removes the old copy.
         clean_up(&installed);
         assert_eq!(leftovers(dir.path()), ["traceview.exe"]);
+    }
+
+    /// A copy an earlier update renamed aside may still be running, which
+    /// Windows won't rename a file over. A folder that isn't empty stands in
+    /// for one, as Windows refuses it the same way, with access denied.
+    #[test]
+    fn an_old_copy_still_running_doesnt_stop_an_update() {
+        let (dir, installed, listed) = setup(b"new version");
+        for taken in ["traceview.exe.old", "traceview.exe.1.old"] {
+            fs::create_dir(dir.path().join(taken)).unwrap();
+            fs::write(dir.path().join(taken).join("running"), b"x").unwrap();
+        }
+        let ours = signer("CN=Publisher");
+        install(
+            b"new version",
+            &listed,
+            &installed,
+            &ours,
+            |_| Ok(signer("CN=Publisher")),
+            |_| Some([0, 13, 0]),
+        )
+        .unwrap();
+        assert_eq!(fs::read(&installed).unwrap(), b"new version");
+        assert_eq!(
+            fs::read(dir.path().join("traceview.exe.2.old")).unwrap(),
+            b"old version"
+        );
+    }
+
+    /// A check after an update was put in place, from the same copy, as when
+    /// Help > Check for updates follows the check at launch. Windows reads the
+    /// installed file's version out of the running copy, so it looks old.
+    #[test]
+    fn a_release_already_in_place_is_seen_while_the_old_copy_runs() {
+        let (_dir, installed, listed) = setup(b"new version");
+        let running = |_: &Path| Some([0, 12, 0]);
+        assert!(!already_installed(&installed, &listed, running));
+        fs::write(&installed, b"new version").unwrap();
+        assert!(already_installed(&installed, &listed, running));
+        // A newer copy, put there some other way, is never replaced.
+        fs::write(&installed, b"newer version").unwrap();
+        assert!(already_installed(&installed, &listed, |_| Some([0, 14, 0])));
+        assert!(!already_installed(&installed, &listed, |_| None));
     }
 
     #[test]
@@ -572,7 +640,7 @@ FB554ACD8C2837757844EC85D75BD83224C70AD19EB45E1CA911FF0F79946D14  TraceView-0.13
         assert_eq!(fs::read(&installed).unwrap(), bytes);
         assert_eq!(
             leftovers(dir.path()),
-            ["traceview.exe", "traceview.exe.old"]
+            ["traceview.exe", "traceview.exe.1.old"]
         );
     }
 
@@ -596,7 +664,10 @@ FB554ACD8C2837757844EC85D75BD83224C70AD19EB45E1CA911FF0F79946D14  TraceView-0.13
         for name in [
             "traceview.exe",
             "traceview.exe.0.13.0.download",
+            // The one name earlier versions used.
             "traceview.exe.old",
+            "traceview.exe.1.old",
+            "traceview.exe.2.old",
             "notes.txt",
         ] {
             fs::write(dir.path().join(name), b"x").unwrap();

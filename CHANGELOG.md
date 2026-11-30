@@ -2,6 +2,14 @@
 
 Each release's changes, newest first. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+**Updates**
+
+- Help > Check for updates no longer says "the installed copy couldn't be moved aside: Access is denied" when the check at launch had already installed the new version in the same window.
+- An update no longer fails with that message while a TraceView window started before an earlier update is still open.
+- The update to this version still runs the version before's code, so it may show the message once, but it installs anyway.
+
 ## 0.16.0
 
 Text in the details pane can be selected and copied, a row's message can be copied on its own, the search boxes remember searches and pin the ones you use often, and a log can be watched for new rows that match, with a Windows notification when one arrives. Still a beta, tested on Windows 11.
