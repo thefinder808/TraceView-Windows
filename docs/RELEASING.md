@@ -7,9 +7,9 @@ Pushing a tag like `v0.9.0` runs [`release.yml`](../.github/workflows/release.ym
    - sign both EXEs with Azure Artifact Signing;
    - check each signature and its timestamp;
    - zip each EXE with `LICENSE` and `THIRD-PARTY-NOTICES.txt`, copy each EXE on its own as `TraceView-<version>-<arch>.exe`, which auto-updates download, and write `SHA256SUMS.txt` for all four;
-   - create a **draft** GitHub release with those files, and the `CHANGELOG.md` section as its notes.
+   - publish the GitHub release with those files as the latest, with the `CHANGELOG.md` section as its notes.
 
-Nothing is published until the draft is checked and published by hand. A release is never made unsigned: if signing isn't set up, the run stops.
+Nothing is signed or published until you approve the run, and that approval is the last check: there's no draft to look over first, the owner's choice from 0.16.1 on. A release is never made unsigned, and is published only once both signatures and their timestamps check out. If signing isn't set up, or a check fails, the run stops.
 
 ## Cutting a release
 
@@ -24,8 +24,8 @@ Nothing is published until the draft is checked and published by hand. A release
    git push origin v0.9.0
    ```
 
-3. When the build job finishes, the run waits for you: open it under Actions, choose **Review deployments**, tick `release` and approve. When the run finishes, open the draft release and download a zip. Check that Explorer shows a valid signature under Properties > Digital Signatures, and try the EXE.
-4. Publish the draft. Within a day, every installed copy that checks for updates installs it, so try it before publishing. It's a full release, even before 1.0, so it becomes the latest one on the repository's front page, which leaves pre-releases out. The README and the notes say TraceView is a beta. 0.9.0, the first release, stays a pre-release.
+3. When the build job finishes, the run waits for you: open it under Actions, choose **Review deployments**, tick `release` and approve. Within a day of the run finishing, every installed copy that checks for updates installs the release, so approve only a tag you mean to ship.
+4. When the run finishes, the release is published. It's a full release, even before 1.0, so it becomes the latest one on the repository's front page, which leaves pre-releases out. The README and the notes say TraceView is a beta. 0.9.0, the first release, stays a pre-release. Download a zip, check that Explorer shows a valid signature under Properties > Digital Signatures, and try the EXE. A bad release is fixed by a newer one, as installed copies only ever move forward.
 
 `pwsh -File scripts/build-release.ps1` makes the same zips locally, unsigned, for trying a build. It warns that they're unsigned.
 

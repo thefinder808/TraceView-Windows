@@ -475,7 +475,7 @@ The RDP window was minimized for these frame times, so they leave out presenting
 - **Version info** gives Explorer's Properties and Task Manager the name TraceView, its version and its publisher.
 - **Help > About TraceView** shows the version, the copyright and the license, in a standard Windows box that screen readers read.
 
-**Releases:** a `v*` tag builds and tests on a machine with no access to signing, then a second job signs both EXEs, checks the signatures and creates a draft release of two zips and their checksums. [RELEASING.md](RELEASING.md) has the steps and the one-time setup.
+**Releases:** a `v*` tag builds and tests on a machine with no access to signing, then, once the owner approves, a second job signs both EXEs, checks the signatures and publishes the release with the zips, the EXEs and their checksums. [RELEASING.md](RELEASING.md) has the steps and the one-time setup.
 
 **Docs for the people using it:** the README now starts with what TraceView is, how to download it and check its signature, and how to use it. It also covers portable copies, the command line, what it writes and where, and how to remove it all. Building from source comes after. The screenshots are frames the snapshot tests draw, of their sample log, so they show no one's paths. `CHANGELOG.md`, `SECURITY.md` and a Buy Me a Coffee link (in the README and `.github/FUNDING.yml`) match the Mac app's.
 
