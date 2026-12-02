@@ -2,6 +2,12 @@
 
 Each release's changes, newest first. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+**Command line**
+
+- Summaries and `--count-by template` treat a short hex value, such as the thread ID in `tid(4cc8)`, as one value. Before, only hex values of 8 characters or more were, so the same message made a pattern of its own for each thread ID, which kept it apart from machine to machine.
+
 ## 0.16.1
 
 The pointer turns into an I-beam over text you can select or type in, and updates no longer fail with "couldn't be moved aside: Access is denied". Still a beta, tested on Windows 11.
