@@ -40,7 +40,11 @@ Usage:
   traceview [file]             Open the viewer
 
 A folder means the logs directly in it: .log, .lo_ and .txt files, the newest
-500 at most. Given several logs, query merges them into one timeline by time,
+500 at most. A .zip, given or in a folder read, is read like a folder with all
+its subfolders, such as the client logs ConfigMgr collects as Support_<id>.zip.
+Each log in it is unpacked to a temporary file, read, and deleted at once,
+up to 1 GiB, and only stored or deflated, unencrypted ones.
+Given several logs, query merges them into one timeline by time,
 and summarize lists the logs with problems and the worst problems across them.
 A summary counts a log's rotated copies, such as AppEnforce.lo_ and
 AppEnforce-20261020-123456.log, as part of AppEnforce.log. It lists the longest
@@ -935,12 +939,74 @@ fn open_log(
     opened.map_err(|error| io_failure(path, &error))
 }
 
-/// A log to read, and whether it came from listing a folder.
+/// A log to read, and whether it came from listing a folder or zip.
 struct Input {
     path: PathBuf,
     listed: bool,
-    /// Its path within the folder given, for a log found in a subfolder.
+    /// Its path within the folder given, for a log found in a subfolder or
+    /// a zip.
     under: Option<String>,
+    /// Where it is, for a log in a zip.
+    zip: Option<InZip>,
+}
+
+/// Where a log in a zip is.
+struct InZip {
+    archive: PathBuf,
+    index: usize,
+    modified: Option<std::time::SystemTime>,
+}
+
+/// A log found by listing a folder or zip.
+struct Listed {
+    entry: places::LogEntry,
+    under: Option<String>,
+    zip: Option<InZip>,
+}
+
+impl Listed {
+    fn file(entry: places::LogEntry, under: Option<String>) -> Self {
+        Self {
+            entry,
+            under,
+            zip: None,
+        }
+    }
+
+    /// A log in the zip at `archive`, labeled by its path from `base`.
+    fn zipped(log: crate::zipped::ZipLog, archive: &Path, base: &Path) -> Self {
+        let under = log.entry.path.strip_prefix(base).map_or_else(
+            |_| file_name_of(&log.entry.path),
+            |within| within.display().to_string(),
+        );
+        Self {
+            zip: Some(InZip {
+                archive: archive.to_path_buf(),
+                index: log.index,
+                modified: log.entry.modified,
+            }),
+            under: Some(under),
+            entry: log.entry,
+        }
+    }
+}
+
+/// The logs in the zips directly in a folder, labeled by their path from
+/// `base`. A zip that can't be read is passed by with a note.
+fn logs_in_zips(folder: &Path, base: &Path, notes: &mut Vec<String>) -> Vec<Listed> {
+    let mut found = Vec::new();
+    for zip in crate::zipped::zips_in(folder) {
+        match crate::zipped::logs_in(&zip, notes) {
+            Ok(logs) => found.extend(logs.into_iter().map(|log| Listed::zipped(log, &zip, base))),
+            Err(error) => notes.push(format!("Couldn't read {}: {error}", zip.display())),
+        }
+    }
+    found
+}
+
+/// Newest first, as folders list their logs.
+fn newest_first(logs: &mut [Listed]) {
+    logs.sort_by_key(|log| std::cmp::Reverse(log.entry.modified));
 }
 
 /// Which logs a folder or file brings in.
@@ -983,11 +1049,9 @@ fn subfolders(folder: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// The logs in a folder and every folder below it, newest first.
-fn logs_under(
-    folder: &Path,
-    notes: &mut Vec<String>,
-) -> io::Result<Vec<(places::LogEntry, String)>> {
+/// The logs in a folder and every folder below it, and in the zips there,
+/// newest first.
+fn logs_under(folder: &Path, notes: &mut Vec<String>) -> io::Result<Vec<Listed>> {
     let mut found = Vec::new();
     let mut waiting = std::collections::VecDeque::from([folder.to_path_buf()]);
     let mut read = 0;
@@ -1011,11 +1075,12 @@ fn logs_under(
                 |_| file_name_of(&log.path),
                 |within| within.display().to_string(),
             );
-            found.push((log, under));
+            found.push(Listed::file(log, Some(under)));
         }
+        found.extend(logs_in_zips(&next, folder, notes));
         waiting.extend(subfolders(&next));
     }
-    found.sort_by_key(|(log, _)| std::cmp::Reverse(log.modified));
+    newest_first(&mut found);
     Ok(found)
 }
 
@@ -1044,14 +1109,19 @@ fn expand(paths: &[PathBuf], scope: Scope, notes: &mut Vec<String>) -> Result<Ve
     let mut inputs = Vec::new();
     let mut seen = HashSet::new();
     for path in paths {
-        let found: Vec<Input> = if path.is_dir() {
+        let is_zip = crate::zipped::is_zip(path) && !path.is_dir();
+        let found: Vec<Input> = if path.is_dir() || is_zip {
             let mut more_than_read = false;
-            let mut logs: Vec<(places::LogEntry, Option<String>)> = if scope.recurse {
-                logs_under(path, notes)
+            let mut logs: Vec<Listed> = if is_zip {
+                // A zip is read like a folder, with all its folders.
+                let base = path.parent().unwrap_or(Path::new(""));
+                crate::zipped::logs_in(path, notes)
                     .map_err(|error| io_failure(path, &error))?
                     .into_iter()
-                    .map(|(log, under)| (log, Some(under)))
+                    .map(|log| Listed::zipped(log, path, base))
                     .collect()
+            } else if scope.recurse {
+                logs_under(path, notes).map_err(|error| io_failure(path, &error))?
             } else {
                 let skipped = subfolders(path);
                 if !skipped.is_empty() {
@@ -1072,11 +1142,20 @@ fn expand(paths: &[PathBuf], scope: Scope, notes: &mut Vec<String>) -> Result<Ve
                 let logs = places::logs_in(path).map_err(|error| io_failure(path, &error))?;
                 // A listing stops at its limit, so reaching it means there may be more.
                 more_than_read = logs.len() >= places::MOST_LOGS_PER_FOLDER;
-                logs.into_iter().map(|log| (log, None)).collect()
+                let mut logs: Vec<Listed> = logs
+                    .into_iter()
+                    .map(|log| Listed::file(log, None))
+                    .collect();
+                let zipped = logs_in_zips(path, path, notes);
+                if !zipped.is_empty() {
+                    logs.extend(zipped);
+                    newest_first(&mut logs);
+                }
+                logs
             };
             more_than_read |= logs.len() > MOST_LOGS;
             if scope.current_only {
-                logs.retain(|(log, _)| !is_rotated_copy(&log.path));
+                logs.retain(|log| !is_rotated_copy(&log.entry.path));
             }
             if more_than_read {
                 notes.push(format!(
@@ -1086,10 +1165,11 @@ fn expand(paths: &[PathBuf], scope: Scope, notes: &mut Vec<String>) -> Result<Ve
                 logs.truncate(MOST_LOGS);
             }
             logs.into_iter()
-                .map(|(log, under)| Input {
-                    path: log.path,
+                .map(|log| Input {
+                    path: log.entry.path,
                     listed: true,
-                    under,
+                    under: log.under,
+                    zip: log.zip,
                 })
                 .collect()
         } else {
@@ -1097,6 +1177,7 @@ fn expand(paths: &[PathBuf], scope: Scope, notes: &mut Vec<String>) -> Result<Ve
                 path: path.clone(),
                 listed: false,
                 under: None,
+                zip: None,
             }];
             if scope.with_history {
                 // A copy that can't be read is skipped, as a folder's logs are.
@@ -1104,6 +1185,7 @@ fn expand(paths: &[PathBuf], scope: Scope, notes: &mut Vec<String>) -> Result<Ve
                     path: copy,
                     listed: true,
                     under: None,
+                    zip: None,
                 }));
             }
             files
@@ -1117,7 +1199,7 @@ fn expand(paths: &[PathBuf], scope: Scope, notes: &mut Vec<String>) -> Result<Ve
     if inputs.is_empty() {
         return Err((
             "no_logs",
-            "found no .log, .lo_ or .txt files in the folders given".to_string(),
+            "found no .log, .lo_ or .txt files in the folders or zips given".to_string(),
         ));
     }
     if inputs.len() > MOST_LOGS {
@@ -1172,8 +1254,20 @@ fn open_all(inputs: &[Input], no_cache: bool) -> Result<(Vec<Opened>, Vec<Skippe
     let formats = crate::gui::saved_formats();
     let mut opened = Vec::new();
     let mut skipped = Vec::new();
+    let mut archives = crate::zipped::Archives::default();
     for (input, label) in inputs.iter().zip(labels(inputs)) {
-        match open_log(&input.path, no_cache, &formats) {
+        let log = match &input.zip {
+            Some(zip) => archives
+                .open_log(&zip.archive, zip.index, zip.modified, &input.path, &formats)
+                .map_err(|message| {
+                    (
+                        "open_failed",
+                        format!("couldn't read {}: {message}", input.path.display()),
+                    )
+                }),
+            None => open_log(&input.path, no_cache, &formats),
+        };
+        match log {
             Ok((log, _)) => opened.push(Opened { label, log }),
             Err(failure) if !input.listed => return Err(failure),
             Err((code, message)) => skipped.push(Skipped {

@@ -133,6 +133,12 @@ Both take several logs, or a folder, which means the logs directly in it, or in 
 
 Times can leave out the seconds, and as a `--to`, a time without seconds takes in that whole minute, as a bare date takes in that whole day.
 
+A zip is read like a folder with all its subfolders, whether it's named or found in a folder being read, such as the client logs ConfigMgr collects as `Support_<id>.zip`. Each log is labeled with its path in the zip, as in `PC1\Support_1.zip\CCM\Logs\UpdatesHandler.log`. TraceView unpacks each log it reads to a temporary file and deletes it at once, and never writes beside the zip. A zip is untrusted input: only stored or deflated logs that aren't encrypted are read, up to 1 GiB each.
+
+```powershell
+.\traceview.exe summarize \\server\share\Logs --recurse --format lines
+```
+
 A summary also lists the longest gaps of a day or more with no rows, which for a folder means no rows in any log, as when a PC was off or asleep for weeks. Rows that `--exclude` leaves out still count, since any row shows the PC was on.
 
 Some ConfigMgr problems are only ever logged as info, so a summary's problem patterns, which are warnings and errors, never show them. `summarize --symptoms` also looks for a few such signs seen in real troubleshooting, such as an update assignment `already in progress state`, and says what each can mean. It's off unless asked for, as some, such as `Total actionable updates = 0`, are common in healthy logs too.

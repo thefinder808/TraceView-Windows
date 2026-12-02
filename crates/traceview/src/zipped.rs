@@ -1,0 +1,258 @@
+//! Zips of logs on the command line, such as the client logs ConfigMgr
+//! collects as `Support_<guid>.zip`. A zip is read like a folder with all its
+//! subfolders: its `.log`, `.lo_` and `.txt` files. Each one read is unpacked
+//! to a temporary file, as an event log is, opened, and deleted at once, so
+//! Windows removes it when it's closed. Nothing is written beside the zip.
+
+use crate::gui::places::{self, LogEntry};
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{self, BufReader, BufWriter};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU64;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tv_engine::zips::{self, Zip};
+use tv_engine::{CustomFormat, LogFile, OpenStats};
+
+/// Seconds from 1970 to 2000, where the engine's times count from.
+const SINCE_2000: i64 = 946_684_800;
+/// Logs in one zip whose problems are noted one by one.
+const MOST_NOTED: usize = 5;
+
+/// Whether a path names a zip.
+pub fn is_zip(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
+}
+
+/// The zips directly in a folder, by name.
+pub fn zips_in(folder: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let mut found: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .map(|entry| entry.path())
+        .filter(|path| is_zip(path))
+        .collect();
+    found.sort();
+    found
+}
+
+/// A log in a zip.
+pub struct ZipLog {
+    /// The log as it's listed: its path is the zip's, then its path in the
+    /// zip, as in `C:\Logs\Support_1.zip\CCM\Logs\UpdatesHandler.log`.
+    pub entry: LogEntry,
+    /// Its path in the zip.
+    pub name: String,
+    /// Its place among the zip's entries.
+    pub index: usize,
+}
+
+/// The logs in a zip, newest first. Logs that can't be unpacked, such as
+/// encrypted ones, are left out with a note.
+pub fn logs_in(zip: &Path, notes: &mut Vec<String>) -> io::Result<Vec<ZipLog>> {
+    let mut archive = Zip::open(BufReader::new(File::open(zip)?))?;
+    let mut logs = Vec::new();
+    let mut passed = Vec::new();
+    for entry in archive.entries() {
+        if !places::is_log(Path::new(&entry.name)) {
+            continue;
+        }
+        if let Some(reason) = entry.unreadable {
+            passed.push(format!("{} wasn't read, as {reason}", entry.name));
+            continue;
+        }
+        logs.push(ZipLog {
+            entry: LogEntry {
+                path: zip.join(&entry.name),
+                modified: entry.modified.map(system_time),
+                size: entry.size,
+            },
+            name: entry.name,
+            index: entry.index,
+        });
+    }
+    for note in passed.iter().take(MOST_NOTED) {
+        notes.push(format!("In {}, {note}", zip.display()));
+    }
+    if passed.len() > MOST_NOTED {
+        notes.push(format!(
+            "In {}, {} more logs weren't read",
+            zip.display(),
+            passed.len() - MOST_NOTED
+        ));
+    }
+    logs.sort_by(|first, second| {
+        second
+            .entry
+            .modified
+            .cmp(&first.entry.modified)
+            .then_with(|| first.name.cmp(&second.name))
+    });
+    Ok(logs)
+}
+
+/// A time a zip keeps, which is local, as a moment.
+fn system_time(local: tv_engine::time::Stamp) -> SystemTime {
+    let local = i64::from(local.seconds) + SINCE_2000;
+    let utc = local - i64::from(tv_platform::time_zone::offset_at(local)) * 60;
+    UNIX_EPOCH + Duration::from_secs(u64::try_from(utc).unwrap_or(0))
+}
+
+/// The zips being read, each opened once however many of its logs are read.
+#[derive(Default)]
+pub struct Archives {
+    open: HashMap<PathBuf, Zip<BufReader<File>>>,
+}
+
+/// A temporary copy, deleted when dropped. Deleting it while its log is
+/// open leaves Windows to remove it once the log is closed.
+struct Copy(PathBuf);
+
+impl Drop for Copy {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+impl Archives {
+    /// Opens a log in a zip, shown as `shown`.
+    pub fn open_log(
+        &mut self,
+        zip: &Path,
+        log: usize,
+        modified: Option<SystemTime>,
+        shown: &Path,
+        formats: &[Arc<CustomFormat>],
+    ) -> Result<(LogFile, OpenStats), String> {
+        let archive = match self.open.entry(zip.to_path_buf()) {
+            std::collections::hash_map::Entry::Occupied(open) => open.into_mut(),
+            std::collections::hash_map::Entry::Vacant(vacant) => {
+                let file = File::open(zip).map_err(|error| error.to_string())?;
+                vacant.insert(Zip::open(BufReader::new(file)).map_err(|error| error.to_string())?)
+            }
+        };
+        let (path, file) = crate::events::new_file("zip")
+            .map_err(|error| format!("couldn't make its copy: {error}"))?;
+        let copy = Copy(path);
+        let mut out = BufWriter::new(file);
+        archive
+            .unpack(log, &mut out, zips::MAX_UNPACKED)
+            .map_err(|error| error.to_string())?;
+        let file = out
+            .into_inner()
+            .map_err(|error| format!("couldn't write its copy: {}", error.error()))?;
+        // Its time in the zip, so a log whose rows leave out the year reads
+        // them as of then, not as of now.
+        if let Some(modified) = modified {
+            let _ = file.set_modified(modified);
+        }
+        drop(file);
+        let (mut opened, stats) = LogFile::open_with(&copy.0, None, formats, &AtomicU64::new(0))
+            .map_err(|error| format!("couldn't open its copy: {error}"))?;
+        drop(copy);
+        opened.show_as(shown.to_path_buf());
+        Ok((opened, stats))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Cursor, Write};
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
+
+    /// A zip of these files, in a folder.
+    fn write_zip(folder: &Path, name: &str, files: &[(&str, &str)]) -> PathBuf {
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        for (file, text) in files {
+            writer.start_file(*file, options).unwrap();
+            writer.write_all(text.as_bytes()).unwrap();
+        }
+        let path = folder.join(name);
+        fs::write(&path, writer.finish().unwrap().into_inner()).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_zips_logs_are_listed_in_all_its_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip = write_zip(
+            dir.path(),
+            "Support_1.zip",
+            &[
+                ("CCM/Logs/UpdatesHandler.log", "one\n"),
+                ("CCM/Logs/UpdatesHandler-20261130-101500.log", "two\n"),
+                ("readme.md", "not a log\n"),
+                ("setupact.txt", "three\n"),
+            ],
+        );
+        let mut notes = Vec::new();
+        let logs = logs_in(&zip, &mut notes).unwrap();
+        let mut names: Vec<&str> = logs.iter().map(|log| log.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            [
+                r"CCM\Logs\UpdatesHandler-20261130-101500.log",
+                r"CCM\Logs\UpdatesHandler.log",
+                "setupact.txt"
+            ]
+        );
+        let handler = logs
+            .iter()
+            .find(|log| log.name.ends_with("Handler.log"))
+            .unwrap();
+        assert_eq!(handler.entry.path, zip.join(r"CCM\Logs\UpdatesHandler.log"));
+        assert!(notes.is_empty());
+    }
+
+    #[test]
+    fn a_log_in_a_zip_opens_as_its_path_in_the_zip_and_leaves_no_copy() {
+        let _held = crate::events::COPIES.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let zip = write_zip(
+            dir.path(),
+            "logs.zip",
+            &[(
+                "a/b.log",
+                "2026-11-30 10:00:00 error one\n2026-11-30 10:00:01 two\n",
+            )],
+        );
+        let logs = logs_in(&zip, &mut Vec::new()).unwrap();
+        let mut archives = Archives::default();
+        let shown = &logs[0].entry.path;
+        let copies = || {
+            fs::read_dir(std::env::temp_dir().join("TraceView"))
+                .map(|entries| {
+                    entries
+                        .filter_map(Result::ok)
+                        .filter(|entry| entry.file_name().to_string_lossy().starts_with("zip-"))
+                        .count()
+                })
+                .unwrap_or(0)
+        };
+        let before = copies();
+        let (log, _) = archives
+            .open_log(&zip, logs[0].index, logs[0].entry.modified, shown, &[])
+            .unwrap();
+        assert_eq!(log.path(), shown);
+        assert_eq!(log.rows(), 2);
+        drop(log);
+        assert_eq!(copies(), before);
+    }
+
+    #[test]
+    fn a_zip_that_isnt_one_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("broken.zip");
+        fs::write(&path, "not a zip").unwrap();
+        assert!(logs_in(&path, &mut Vec::new()).is_err());
+    }
+}

@@ -10,6 +10,7 @@ Each release's changes, newest first. Versions follow [Semantic Versioning](http
 
 **Command line**
 
+- `query`, `summarize` and `trace` read zips of logs, such as the client logs ConfigMgr collects as `Support_<id>.zip`. A zip, named or in a folder being read, is read like a folder with all its subfolders, and each log is labeled with its path in the zip, as in `PC1\Support_1.zip\CCM\Logs\UpdatesHandler.log`. There's no need to unzip it first. Only stored or deflated logs that aren't encrypted are read, up to 1 GiB each.
 - Summaries and `--count-by template` treat a short hex value, such as the thread ID in `tid(4cc8)`, as one value. Before, only hex values of 8 characters or more were, so the same message made a pattern of its own for each thread ID, which kept it apart from machine to machine.
 
 ## 0.16.1

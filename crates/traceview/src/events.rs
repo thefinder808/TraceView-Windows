@@ -161,21 +161,23 @@ fn clear_stale(folder: &Path) {
             .metadata()
             .and_then(|metadata| metadata.modified())
             .is_ok_and(|modified| now.duration_since(modified).unwrap_or_default() > STALE_AFTER);
-        if name.starts_with("events-") && name.ends_with(".log") && old {
+        let copy = name.starts_with("events-") || name.starts_with("zip-");
+        if copy && name.ends_with(".log") && old {
             let _ = fs::remove_file(entry.path());
         }
     }
 }
 
-/// A new, empty file for a copy.
-fn new_file() -> io::Result<(PathBuf, File)> {
+/// A new, empty file for a copy, named for what it's a copy of: `events` for
+/// an event log, or `zip` for a log in a zip.
+pub(crate) fn new_file(kind: &str) -> io::Result<(PathBuf, File)> {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let folder = folder();
     fs::create_dir_all(&folder)?;
     clear_stale(&folder);
     loop {
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = folder.join(format!("events-{}-{number}.log", std::process::id()));
+        let path = folder.join(format!("{kind}-{}-{number}.log", std::process::id()));
         match OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(file) => return Ok((path, file)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -187,7 +189,8 @@ fn new_file() -> io::Result<(PathBuf, File)> {
 /// Writes a source's events to a new temporary copy. `progress` counts the
 /// events written.
 pub fn convert(source: EventSource<'_>, progress: &AtomicU64) -> Result<Converted, String> {
-    let (path, file) = new_file().map_err(|error| format!("couldn't make its copy: {error}"))?;
+    let (path, file) =
+        new_file("events").map_err(|error| format!("couldn't make its copy: {error}"))?;
     let mut converted = Converted {
         path,
         last_record: 0,

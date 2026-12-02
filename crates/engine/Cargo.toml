@@ -8,10 +8,16 @@ license.workspace = true
 aho-corasick = "1"
 bytemuck = "1"
 encoding_rs = "0.8"
+# Not used directly: it picks zip's deflate backend, miniz_oxide, which is
+# written in safe Rust, for unpacking zips that are untrusted input.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 memchr = "2"
 rayon = "1"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
+# Stored and deflated entries only, which is what Windows, .NET and
+# ConfigMgr write.
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
 
 [dev-dependencies]
 proptest = "1"
