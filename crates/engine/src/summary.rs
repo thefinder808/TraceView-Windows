@@ -208,6 +208,18 @@ fn is_guid(bytes: &[u8]) -> bool {
     !bytes.get(at).is_some_and(u8::is_ascii_alphanumeric)
 }
 
+/// Whether the word `bytes` starts with is a hex value without `0x`, such as
+/// a hash, or a thread ID like `4cc8`: only hex digits, with a letter among
+/// them, and a digit too unless it's 8 long or more. So words such as `cafe`
+/// stay, and plain numbers are left to be numbers.
+fn is_hex_word(bytes: &[u8]) -> bool {
+    let run = hex_run(bytes);
+    let word = &bytes[..run];
+    !bytes.get(run).is_some_and(u8::is_ascii_alphanumeric)
+        && word.iter().any(u8::is_ascii_alphabetic)
+        && (run >= 8 || word.iter().any(u8::is_ascii_digit))
+}
+
 /// Replaces the variable parts of a message, so that messages differing only
 /// by numbers, codes or IDs group together. Only the first line is used.
 pub fn normalize(message: &[u8], output: &mut Vec<u8>) {
@@ -233,13 +245,7 @@ pub fn normalize(message: &[u8], output: &mut Vec<u8>) {
         {
             output.extend_from_slice(b"<hex>");
             at += 2 + hex_run(&rest[2..]);
-        } else if starts_word
-            && hex_run(rest) >= 8
-            && !rest
-                .get(hex_run(rest))
-                .is_some_and(u8::is_ascii_alphanumeric)
-            && rest[..hex_run(rest)].iter().any(u8::is_ascii_alphabetic)
-        {
+        } else if starts_word && is_hex_word(rest) {
             output.extend_from_slice(b"<hex>");
             at += hex_run(rest);
         } else if byte.is_ascii_digit() {
@@ -545,9 +551,23 @@ mod tests {
     }
 
     #[test]
+    fn a_short_hex_id_is_one_value_so_machines_group_together() {
+        // A thread ID differs from PC to PC. Read as numbers around letters,
+        // the same message made a pattern of its own on each.
+        assert_eq!(normalized("tid(4cc8) failed"), "tid(<hex>) failed");
+        assert_eq!(normalized("tid(1a2f) failed"), "tid(<hex>) failed");
+        assert_eq!(normalized("PID=4436 TID=b7c"), "PID=<n> TID=<hex>");
+        // Without a digit, a short word of hex letters is still a word.
+        assert_eq!(normalized("TID=abc"), "TID=abc");
+    }
+
+    #[test]
     fn normalize_leaves_ordinary_words_alone() {
         assert_eq!(normalized("added feed cafe"), "added feed cafe");
         assert_eq!(normalized("no numbers here"), "no numbers here");
+        // Numbers with a unit or ending stay numbers.
+        assert_eq!(normalized("took 100ms on 64bit"), "took <n>ms on <n>bit");
+        assert_eq!(normalized("the 2nd try"), "the <n>nd try");
     }
 
     #[test]
