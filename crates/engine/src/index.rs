@@ -195,8 +195,13 @@ impl Scanner<'_> {
             let text = self.layout.encoding.to_utf8(raw, scratch);
             // A blank line, as some logs write between entries, joins the row
             // before it rather than being a row of its own. Rows end where
-            // the next begins, so leaving it out does that.
-            if !is_blank(text) {
+            // the next begins, so leaving it out does that. A row this chunk
+            // read only part of, blank so far, is read on to its end to tell.
+            let blank = is_blank(text)
+                && (next.is_some()
+                    || at_file_end
+                    || self.blank_to_end(read_start + position as u64)?);
+            if !blank {
                 let fields = parse::fields(self.layout.format, text, self.context);
                 rows.push(read_start + position as u64, fields.level, fields.stamp);
             }
@@ -207,6 +212,49 @@ impl Scanner<'_> {
             position = row_end;
         }
         Ok(rows)
+    }
+
+    /// Whether the row starting at `start` holds nothing but spaces and line
+    /// breaks to its end. Only a row blank for more than the lookahead needs
+    /// this, and reading it to its end keeps rows from depending on where
+    /// chunks fall. It reads a block at a time, so a long run of blanks
+    /// doesn't take its length in memory.
+    fn blank_to_end(&self, start: u64) -> io::Result<bool> {
+        let encoding = self.layout.encoding;
+        let unit = encoding.unit();
+        let separator = self.separator.needle();
+        let mut block = vec![0u8; self.lookahead.max(64) / unit * unit];
+        let mut probe = vec![0u8; separator.len()];
+        let mut offset = start;
+        while offset < self.len {
+            let filled = self.source.read_at(offset, &mut block)?;
+            let whole = filled - filled % unit;
+            if whole == 0 {
+                break;
+            }
+            for (at, code) in block[..whole].chunks_exact(unit).enumerate() {
+                let value = match encoding {
+                    Encoding::Utf8 => u16::from(code[0]),
+                    Encoding::Utf16Le => u16::from_le_bytes([code[0], code[1]]),
+                    Encoding::Utf16Be => u16::from_be_bytes([code[0], code[1]]),
+                };
+                match value {
+                    0x20 | 0x09 | 0x0D => {}
+                    // A line break ends the row only where the separator
+                    // starts, as SCCM's rows run on to the next `<![LOG[`.
+                    0x0A => {
+                        let here = offset + (at * unit) as u64;
+                        let read = self.source.read_at(here, &mut probe)?;
+                        if probe[..read] == *separator {
+                            return Ok(true);
+                        }
+                    }
+                    _ => return Ok(false),
+                }
+            }
+            offset += whole as u64;
+        }
+        Ok(true)
     }
 }
 
@@ -426,6 +474,52 @@ mod tests {
             assert_eq!(rows.len(), 2, "chunk size {chunk_size}");
             assert_eq!(rows[0].len(), 5001, "chunk size {chunk_size}");
             assert_eq!(rows[1], b"short\n", "chunk size {chunk_size}");
+        }
+    }
+
+    #[test]
+    fn text_after_more_blanks_than_the_lookahead_keeps_its_row() {
+        // The lookahead is 8, so a chunk sees only blanks of these rows.
+        let alone = b"\r\r\r\r\r\r\r\r\ra";
+        let mut after = b"x\n".to_vec();
+        after.extend_from_slice(&[b' '; 20]);
+        after.extend_from_slice(b"a\nb\n");
+        for chunk_size in 1..=after.len() {
+            assert_eq!(
+                plain_rows(alone, chunk_size),
+                [alone.to_vec()],
+                "chunk size {chunk_size}"
+            );
+            let rows = plain_rows(&after, chunk_size);
+            assert_eq!(rows.len(), 3, "chunk size {chunk_size}");
+            assert_eq!(rows[1].len(), 22, "chunk size {chunk_size}");
+        }
+    }
+
+    #[test]
+    fn a_blank_line_longer_than_the_lookahead_still_joins_the_row_before() {
+        let mut log = b"x\n".to_vec();
+        log.extend_from_slice(&[b' '; 20]);
+        log.extend_from_slice(b"\nb\n");
+        for chunk_size in 1..=log.len() {
+            let rows = plain_rows(&log, chunk_size);
+            assert_eq!(rows.len(), 2, "chunk size {chunk_size}");
+            assert_eq!(rows[1], b"b\n", "chunk size {chunk_size}");
+        }
+    }
+
+    #[test]
+    fn utf16_text_after_long_blanks_keeps_its_row() {
+        let mut bytes = vec![0xFF, 0xFE];
+        bytes.extend(
+            "x\n\r\r\r\r\r\r\r\r\ra\n"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes),
+        );
+        for chunk_size in [2, 4, 6, 8, 1024] {
+            let (_, contents) =
+                scan_bytes(&bytes, Encoding::Utf16Le, Format::Plain, 2, chunk_size, 8);
+            assert_eq!(contents.len(), 2, "chunk size {chunk_size}");
         }
     }
 

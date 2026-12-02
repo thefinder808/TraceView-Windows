@@ -4,6 +4,10 @@ Each release's changes, newest first. Versions follow [Semantic Versioning](http
 
 ## Unreleased
 
+**Reading logs**
+
+- A line that starts with more than a megabyte of spaces or carriage returns before its text is a row of its own. Before, its text could join the row before it, or at the start of a log be left out, depending on where TraceView split the file to read it in parallel.
+
 **Command line**
 
 - Summaries and `--count-by template` treat a short hex value, such as the thread ID in `tid(4cc8)`, as one value. Before, only hex values of 8 characters or more were, so the same message made a pattern of its own for each thread ID, which kept it apart from machine to machine.

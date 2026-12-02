@@ -8,3 +8,4 @@ cc 7bc6364fc11855d78d94c20751f9d99032003e36a4cc0d1ea68f79fb2db03ca3 # shrinks to
 cc 6eeae643e4e337b422774efd5483a8b9d21fc2b73f0e4f1a9b5063dd5a105655 # shrinks to pieces = [[10, 60, 33, 91, 76, 79, 71, 91]], chunk_size = 1
 cc 326e21ce5696654cf3e71282d5b6a77347b8038a8c4d5dccbdb86ca2b0b98c72 # shrinks to bytes = [10], chunk_size = 1
 cc ceaf45c75635a0062c82f4116347279cac11d4dc364135dc4571079ea889569f # shrinks to bytes = [9], chunk_size = 1
+cc 8966df44de356f427a8a3b09f1f619d7955c6eb229c3770f35f5d87deeeaeadc # shrinks to bytes = [13, 13, 13, 13, 13, 13, 13, 13, 13, 97], chunk_size = 1
