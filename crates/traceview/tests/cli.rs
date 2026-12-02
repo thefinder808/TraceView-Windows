@@ -1788,3 +1788,118 @@ fn a_damaged_zip_in_a_folder_is_noted_and_one_given_is_an_error() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(stderr_code(&output), "open_failed");
 }
+
+/// Three machines: PC1 a folder and PC2 a zip, both with the same install
+/// failure, PC1 also with an error repeated many times, PC3 a folder with no
+/// problems, and a log left loose beside them.
+fn machines_folder() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let pc1 = dir.path().join("PC1").join("CCM").join("Logs");
+    std::fs::create_dir_all(&pc1).unwrap();
+    std::fs::write(
+        pc1.join("AppEnforce.log"),
+        sccm_row("Install failed with 1603", 22, 3) + &sccm_row("Disk full", 22, 3).repeat(5),
+    )
+    .unwrap();
+    write_zip(
+        dir.path(),
+        "PC2.zip",
+        &[(
+            "CCM/Logs/AppEnforce.lo_",
+            sccm_row("Install failed with 1618", 21, 3),
+        )],
+    );
+    let pc3 = dir.path().join("PC3");
+    std::fs::create_dir_all(&pc3).unwrap();
+    std::fs::write(pc3.join("AppEnforce.log"), sccm_row("All good", 22, 1)).unwrap();
+    std::fs::write(
+        dir.path().join("loose.log"),
+        sccm_row("Not a machine's", 22, 3),
+    )
+    .unwrap();
+    dir
+}
+
+#[test]
+fn machines_count_each_pattern_by_the_machines_it_is_on() {
+    let dir = machines_folder();
+    let json = stdout_json(&traceview(&[
+        "summarize",
+        dir.path().to_str().unwrap(),
+        "--machines",
+    ]));
+    assert_eq!(json["machines_read"], 3);
+    assert_eq!(json["logs_read"], 3);
+    let notes = json["notes"].as_array().unwrap();
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.as_str().unwrap().contains("1 log in")
+                && note.as_str().unwrap().contains("no machine's folder")),
+        "{notes:?}"
+    );
+    let result = &json["result"];
+    assert_eq!(result["machines_with_problems"][0]["machine"], "PC1");
+    assert_eq!(result["machines_with_problems"][0]["errors"], 6);
+    assert_eq!(result["machines_with_problems"][1]["machine"], "PC2");
+    assert_eq!(result["other_machines"], serde_json::json!(["PC3"]));
+
+    // On two machines, so first, though another has more rows on one.
+    let first = &result["problem_patterns"][0];
+    assert_eq!(first["log"], "AppEnforce.log");
+    assert_eq!(first["template"], "Install failed with <n>");
+    assert_eq!(first["machines"], 2);
+    assert_eq!(first["count"], 2);
+    assert_eq!(first["seen_on"], serde_json::json!(["PC1", "PC2"]));
+    assert_eq!(first["example"], "Install failed with 1603");
+    assert_eq!(first["example_file"], r"PC1\CCM\Logs\AppEnforce.log");
+    let second = &result["problem_patterns"][1];
+    assert_eq!(second["template"], "Disk full");
+    assert_eq!(second["machines"], 1);
+    assert_eq!(second["count"], 5);
+    assert!(result["codes"].as_array().is_some());
+
+    let lines = lines_of(&[
+        "summarize",
+        dir.path().to_str().unwrap(),
+        "--machines",
+        "--format",
+        "lines",
+    ]);
+    assert!(
+        lines[0].starts_with("# 3 machines, 3 logs: "),
+        "{}",
+        lines[0]
+    );
+    assert!(
+        lines.contains(
+            &"# Problem patterns: machines count level last_seen log | template".to_string()
+        ),
+        "{lines:#?}"
+    );
+    assert!(
+        lines.iter().any(|line| line.starts_with("2 2 ERR ")
+            && line.ends_with("AppEnforce.log | Install failed with <n>")),
+        "{lines:#?}"
+    );
+}
+
+#[test]
+fn machines_need_folders_of_machines() {
+    let (_dir, path) = sample_log();
+    let output = traceview(&["summarize", path.to_str().unwrap(), "--machines"]);
+    assert_eq!(stderr_code(&output), "not_a_folder");
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.log"), sccm_row("x", 22, 1)).unwrap();
+    let output = traceview(&["summarize", dir.path().to_str().unwrap(), "--machines"]);
+    assert_eq!(stderr_code(&output), "no_machines");
+
+    let output = traceview(&[
+        "summarize",
+        dir.path().to_str().unwrap(),
+        "--machines",
+        "--with-history",
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+}
