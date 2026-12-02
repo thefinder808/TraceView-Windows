@@ -115,6 +115,13 @@ Summarize options:
                        info level, which problem patterns leave out, such as
                        an update assignment \"already in progress\", with what
                        each can mean. Some are common in healthy logs too
+  --machines           Take each subfolder or zip in the folders given as one
+                       machine's logs, read with all its folders, as from
+                       logs collected one folder per PC. Each machine is
+                       summarized on its own, with up to 500 logs, then
+                       machines with problems are listed, and problem
+                       patterns are counted by how many machines have them,
+                       so one on 300 PCs comes before one repeated on one
 
 With --format lines:
   --no-header          Leave out the lines starting with #, which say what
@@ -274,6 +281,9 @@ struct Shape {
     context: usize,
     /// For summaries: look for signs of trouble logged at info level.
     symptoms: bool,
+    /// For summaries: each subfolder or zip is a machine, summarized on its
+    /// own, and patterns are counted by the machines they're on.
+    machines: bool,
     no_examples: bool,
     header: bool,
     /// Every field when None.
@@ -289,6 +299,7 @@ impl Default for Shape {
             newest_first: false,
             context: 0,
             symptoms: false,
+            machines: false,
             no_examples: false,
             header: true,
             fields: None,
@@ -436,6 +447,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             }
             "--no-examples" => shape.no_examples = true,
             "--symptoms" if !is_query => shape.symptoms = true,
+            "--machines" if !is_query => shape.machines = true,
             "--newest-first" if is_query => shape.newest_first = true,
             "--context" if is_query => {
                 shape.context = parse_number(&arg, &value(&arg)?)?;
@@ -531,6 +543,12 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     }
     if is_query && shape.no_examples && shape.count_by != Some(CountBy::Template) {
         return Err("--no-examples is for summarize, or query --count-by template".to_string());
+    }
+    if shape.machines && scope.with_history {
+        return Err(
+            "--machines reads folders and zips of logs, so it can't take --with-history"
+                .to_string(),
+        );
     }
     let common = Common {
         paths,
@@ -1710,29 +1728,37 @@ fn summary_lines(view: &SummaryView, shape: &Shape) -> Vec<String> {
             )
         }));
     }
-    if !view.codes.is_empty() {
-        lines.push("# Error codes: code kind | meaning".to_string());
-        for code in view.codes {
-            // An HRESULT that wraps a Win32 code reads the same both ways,
-            // so a reading only shows when its text is new.
-            let mut shown: Vec<&str> = Vec::new();
-            for reading in &code.readings {
-                if shown.contains(&reading.message.as_str()) {
-                    continue;
-                }
-                shown.push(&reading.message);
-                let meaning = match (reading.message.as_str(), reading.name) {
-                    ("", Some(name)) => name.to_string(),
-                    ("", None) => "-".to_string(),
-                    (message, Some(name)) => format!("{message} ({name})"),
-                    (message, None) => message.to_string(),
-                };
-                lines.push(shape.fit(format!("{} {} | {meaning}", code.code, reading.kind)));
+    lines.extend(code_lines(view.codes, shape));
+    lines
+}
+
+/// The error codes in a summary as lines, a line per reading.
+fn code_lines(codes: &[CodeInfo], shape: &Shape) -> Vec<String> {
+    let mut lines = Vec::new();
+    if codes.is_empty() {
+        return lines;
+    }
+    lines.push("# Error codes: code kind | meaning".to_string());
+    for code in codes {
+        // An HRESULT that wraps a Win32 code reads the same both ways, so a
+        // reading only shows when its text is new.
+        let mut shown: Vec<&str> = Vec::new();
+        for reading in &code.readings {
+            if shown.contains(&reading.message.as_str()) {
+                continue;
             }
+            shown.push(&reading.message);
+            let meaning = match (reading.message.as_str(), reading.name) {
+                ("", Some(name)) => name.to_string(),
+                ("", None) => "-".to_string(),
+                (message, Some(name)) => format!("{message} ({name})"),
+                (message, None) => message.to_string(),
+            };
+            lines.push(shape.fit(format!("{} {} | {meaning}", code.code, reading.kind)));
         }
-        if let Some(hint) = view.codes.iter().find_map(|code| code.hint) {
-            lines.push(format!("# Note: {hint}"));
-        }
+    }
+    if let Some(hint) = codes.iter().find_map(|code| code.hint) {
+        lines.push(format!("# Note: {hint}"));
     }
     lines
 }
@@ -2650,7 +2676,35 @@ fn range_words(range: &Query) -> String {
     }
 }
 
+/// The signs of trouble logged as info in some logs. Rotated copies count as
+/// part of their log, named as in the summary: by the current log, or else
+/// the first copy.
+fn symptoms_in(opened: &[Opened], range: &Query) -> Result<Vec<Found>, QueryError> {
+    let families: Vec<String> = opened
+        .iter()
+        .map(|file| log_family(file.log.path()))
+        .collect();
+    let logs: Vec<(String, &LogFile)> = opened
+        .iter()
+        .zip(&families)
+        .map(|(file, family)| {
+            let named = opened
+                .iter()
+                .zip(&families)
+                .filter(|(_, other)| *other == family)
+                .map(|(other, _)| other)
+                .find(|other| !is_rotated_copy(other.log.path()))
+                .unwrap_or(file);
+            (named.label.clone(), &file.log)
+        })
+        .collect();
+    symptoms::find(&logs, range)
+}
+
 fn run_summarize(common: &Common, top: usize, range: &Query, shape: &Shape) -> ExitCode {
+    if shape.machines {
+        return run_machines(common, top, range, shape);
+    }
     let mut notes = Vec::new();
     let inputs = match expand(&common.paths, common.scope, &mut notes) {
         Ok(inputs) => inputs,
@@ -2668,27 +2722,7 @@ fn run_summarize(common: &Common, top: usize, range: &Query, shape: &Shape) -> E
         Err(error) => return fail(query_failure(&error)),
     };
     let symptoms = if shape.symptoms {
-        // Rotated copies count as part of their log, named as in the summary:
-        // by the current log, or else the first copy.
-        let families: Vec<String> = opened
-            .iter()
-            .map(|file| log_family(file.log.path()))
-            .collect();
-        let logs: Vec<(String, &LogFile)> = opened
-            .iter()
-            .zip(&families)
-            .map(|(file, family)| {
-                let named = opened
-                    .iter()
-                    .zip(&families)
-                    .filter(|(_, other)| *other == family)
-                    .map(|(other, _)| other)
-                    .find(|other| !is_rotated_copy(other.log.path()))
-                    .unwrap_or(file);
-                (named.label.clone(), &file.log)
-            })
-            .collect();
-        match symptoms::find(&logs, range) {
+        match symptoms_in(&opened, range) {
             Ok(found) => Some(found),
             Err(error) => return fail(query_failure(&error)),
         }
@@ -2995,6 +3029,475 @@ fn summarize_logs(opened: &[Opened], top: usize, range: &Query) -> Result<LogsSu
         problem_patterns: patterns,
         codes,
     })
+}
+
+/// Machines one `--machines` summary reads at most.
+const MOST_MACHINES: usize = 1000;
+/// Machines named for each pattern or sign, so a list stays short.
+const MOST_NAMED: usize = 5;
+
+/// One machine's place in a summary of machines.
+#[derive(Serialize)]
+struct MachineOverview {
+    machine: String,
+    logs: usize,
+    rows: u64,
+    /// Errors and critical rows.
+    errors: u64,
+    warnings: u64,
+    first_timestamp: Option<String>,
+    last_timestamp: Option<String>,
+}
+
+/// A problem pattern across machines: the same log, level and template.
+#[derive(Serialize)]
+struct MachinePattern {
+    /// The log's name, with rotated copies counted as it, as `AppEnforce.log`.
+    log: String,
+    template: String,
+    level: Level,
+    /// How many machines have it.
+    machines: usize,
+    /// Its rows on all of them.
+    count: u64,
+    first_seen: Option<String>,
+    last_seen: Option<String>,
+    /// The first few machines it was found on.
+    seen_on: Vec<String>,
+    /// Its first row on the first of them, with the real numbers and codes.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    example: String,
+    /// The log that example is from.
+    example_file: String,
+}
+
+/// A sign of trouble logged as info, across machines.
+#[derive(Serialize)]
+struct MachineSymptom {
+    sign: &'static str,
+    meaning: &'static str,
+    machines: usize,
+    count: u64,
+    last_seen: Option<String>,
+    seen_on: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct MachinesSummary {
+    total_rows: u64,
+    levels: LevelCounts,
+    first_timestamp: Option<String>,
+    last_timestamp: Option<String>,
+    /// Machines with warnings or worse, most errors first.
+    machines_with_problems: Vec<MachineOverview>,
+    /// Every other machine, by name.
+    other_machines: Vec<String>,
+    /// Warning and higher patterns, most severe first, then on the most
+    /// machines.
+    problem_patterns: Vec<MachinePattern>,
+    codes: Vec<CodeInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    excluded: Option<Excluded>,
+}
+
+#[derive(Serialize)]
+struct MachinesOutput {
+    log_text_trust: &'static str,
+    machines_read: usize,
+    logs_read: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    skipped: Vec<Skipped>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    notes: Vec<String>,
+    result: MachinesSummary,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    symptoms: Option<Vec<MachineSymptom>>,
+}
+
+/// The machines a `--machines` summary reads: each subfolder or zip in the
+/// folders given, and each zip given, named by the subfolder or by the zip's
+/// name without `.zip`.
+fn machines_in(
+    paths: &[PathBuf],
+    notes: &mut Vec<String>,
+) -> Result<Vec<(String, PathBuf)>, Failure> {
+    let stem = |path: &Path| {
+        path.file_stem().map_or_else(
+            || file_name_of(path),
+            |stem| stem.to_string_lossy().into_owned(),
+        )
+    };
+    let mut machines = Vec::new();
+    for path in paths {
+        if path.is_dir() {
+            machines.extend(
+                subfolders(path)
+                    .into_iter()
+                    .map(|folder| (file_name_of(&folder), folder)),
+            );
+            machines.extend(
+                crate::zipped::zips_in(path)
+                    .into_iter()
+                    .map(|zip| (stem(&zip), zip)),
+            );
+            let loose = places::logs_in(path).map_or(0, |logs| logs.len());
+            if loose > 0 {
+                notes.push(format!(
+                    "{} in {} {} in no machine's folder, so {} read",
+                    counted(loose as u64, "log"),
+                    path.display(),
+                    if loose == 1 { "is" } else { "are" },
+                    if loose == 1 {
+                        "it wasn't"
+                    } else {
+                        "they weren't"
+                    }
+                ));
+            }
+        } else if crate::zipped::is_zip(path) {
+            machines.push((stem(path), path.clone()));
+        } else if path.exists() {
+            return Err((
+                "not_a_folder",
+                format!(
+                    "--machines needs folders with a subfolder or zip for each machine, not {}",
+                    path.display()
+                ),
+            ));
+        } else {
+            return Err((
+                "file_not_found",
+                format!("couldn't find {}", path.display()),
+            ));
+        }
+    }
+    if machines.is_empty() {
+        return Err((
+            "no_machines",
+            "found no subfolders or zips, one for each machine, in the folders given".to_string(),
+        ));
+    }
+    if machines.len() > MOST_MACHINES {
+        notes.push(format!(
+            "{} machines were found, and only the first {MOST_MACHINES} were read",
+            machines.len()
+        ));
+        machines.truncate(MOST_MACHINES);
+    }
+    Ok(machines)
+}
+
+/// The log a pattern is in, for counting it across machines: its name, with
+/// rotated copies named as the log they came from.
+fn log_name(file: &str) -> String {
+    let name = file.rsplit('\\').next().unwrap_or(file);
+    places::current_name(name).unwrap_or_else(|| name.to_string())
+}
+
+/// Summarizes each machine on its own, with all its folders and zips, then
+/// counts problem patterns by the machines they're on. One machine's logs
+/// are closed before the next is read, so memory stays the same however
+/// many machines there are, and the 500-log limit is for each machine.
+fn run_machines(common: &Common, top: usize, range: &Query, shape: &Shape) -> ExitCode {
+    let mut notes = Vec::new();
+    let machines = match machines_in(&common.paths, &mut notes) {
+        Ok(machines) => machines,
+        Err(failure) => return fail(failure),
+    };
+    let scope = Scope {
+        recurse: true,
+        ..common.scope
+    };
+    let mut skipped = Vec::new();
+    let mut logs_read = 0;
+    let mut machines_read = 0;
+    let mut total_rows = 0;
+    let mut levels = LevelCounts::default();
+    let mut first_timestamp: Option<String> = None;
+    let mut last_timestamp: Option<String> = None;
+    let mut overviews = Vec::new();
+    let mut excluded: Option<Excluded> = None;
+    // By log, level and template, in the order first seen.
+    let mut patterns: Vec<MachinePattern> = Vec::new();
+    let mut known: HashMap<(String, Level, String), usize> = HashMap::new();
+    let mut signs: Vec<MachineSymptom> = Vec::new();
+    for (machine, path) in &machines {
+        let mut found_notes = Vec::new();
+        let opened = expand(std::slice::from_ref(path), scope, &mut found_notes)
+            .and_then(|inputs| open_all(&inputs, common.no_cache));
+        notes.extend(
+            found_notes
+                .into_iter()
+                .map(|note| format!("{machine}: {note}")),
+        );
+        let (opened, unread) = match opened {
+            Ok(opened) => opened,
+            Err((code, message)) => {
+                skipped.push(Skipped {
+                    file: machine.clone(),
+                    code,
+                    message,
+                });
+                continue;
+            }
+        };
+        skipped.extend(unread.into_iter().map(|skip| Skipped {
+            file: format!("{machine}\\{}", skip.file),
+            ..skip
+        }));
+        let summary = match summarize_logs(&opened, summary::MAX_TOP, range) {
+            Ok(summary) => summary,
+            Err(error) => return fail(query_failure(&error)),
+        };
+        if shape.symptoms {
+            let found = match symptoms_in(&opened, range) {
+                Ok(found) => found,
+                Err(error) => return fail(query_failure(&error)),
+            };
+            add_signs(&mut signs, machine, found);
+        }
+        machines_read += 1;
+        logs_read += opened.len();
+        total_rows += summary.total_rows;
+        levels.absorb(&summary.levels);
+        keep_earliest(&mut first_timestamp, summary.first_timestamp.as_ref());
+        keep_latest(&mut last_timestamp, summary.last_timestamp.as_ref());
+        if let Some(left_out) = summary.excluded {
+            let total = excluded.get_or_insert_with(Excluded::default);
+            total.rows += left_out.rows;
+            total.errors += left_out.errors;
+            total.warnings += left_out.warnings;
+        }
+        overviews.push(MachineOverview {
+            machine: machine.clone(),
+            logs: opened.len(),
+            rows: summary.total_rows,
+            errors: summary.levels.error + summary.levels.critical,
+            warnings: summary.levels.warning,
+            first_timestamp: summary.first_timestamp,
+            last_timestamp: summary.last_timestamp,
+        });
+        // A pattern in several of this machine's logs counts it once.
+        let mut counted_here = HashSet::new();
+        for found in summary.problem_patterns {
+            let log = log_name(&found.file);
+            let key = (
+                log.to_lowercase(),
+                found.pattern.level,
+                found.pattern.template.clone(),
+            );
+            let pattern = found.pattern;
+            match known.get(&key) {
+                Some(&at) => {
+                    let seen = &mut patterns[at];
+                    seen.count += pattern.count;
+                    keep_earliest(&mut seen.first_seen, pattern.first_seen.as_ref());
+                    keep_latest(&mut seen.last_seen, pattern.last_seen.as_ref());
+                    if counted_here.insert(at) {
+                        seen.machines += 1;
+                        if seen.seen_on.len() < MOST_NAMED {
+                            seen.seen_on.push(machine.clone());
+                        }
+                    }
+                }
+                None => {
+                    counted_here.insert(patterns.len());
+                    known.insert(key, patterns.len());
+                    patterns.push(MachinePattern {
+                        log,
+                        template: pattern.template,
+                        level: pattern.level,
+                        machines: 1,
+                        count: pattern.count,
+                        first_seen: pattern.first_seen,
+                        last_seen: pattern.last_seen,
+                        seen_on: vec![machine.clone()],
+                        example: pattern.example,
+                        example_file: format!("{machine}\\{}", found.file),
+                    });
+                }
+            }
+        }
+    }
+    if machines_read == 0 {
+        return fail((
+            "open_failed",
+            "couldn't read any of the machines".to_string(),
+        ));
+    }
+
+    patterns.sort_by(|a, b| {
+        b.level
+            .cmp(&a.level)
+            .then(b.machines.cmp(&a.machines))
+            .then(b.count.cmp(&a.count))
+            .then(a.log.cmp(&b.log))
+            .then(a.template.cmp(&b.template))
+    });
+    patterns.truncate(top.clamp(1, summary::MAX_TOP));
+    let codes = codes_in(patterns.iter().map(|pattern| pattern.example.as_str()));
+    if shape.no_examples || shape.form == Form::Lines {
+        for pattern in &mut patterns {
+            pattern.example.clear();
+        }
+    }
+    overviews.sort_by(|a, b| {
+        b.errors
+            .cmp(&a.errors)
+            .then(b.warnings.cmp(&a.warnings))
+            .then(a.machine.cmp(&b.machine))
+    });
+    let (with_problems, clean): (Vec<_>, Vec<_>) = overviews
+        .into_iter()
+        .partition(|overview| overview.errors + overview.warnings > 0);
+    let symptoms = shape.symptoms.then(|| {
+        signs.sort_by(|a, b| b.machines.cmp(&a.machines).then(b.count.cmp(&a.count)));
+        signs
+    });
+    let output = MachinesOutput {
+        log_text_trust: LOG_TEXT_TRUST,
+        machines_read,
+        logs_read,
+        skipped,
+        notes,
+        result: MachinesSummary {
+            total_rows,
+            levels,
+            first_timestamp,
+            last_timestamp,
+            machines_with_problems: with_problems,
+            other_machines: clean.into_iter().map(|overview| overview.machine).collect(),
+            problem_patterns: patterns,
+            codes,
+            excluded,
+        },
+        symptoms,
+    };
+    if shape.form == Form::Lines {
+        return finish(write_lines(&machine_lines(&output, range, shape)));
+    }
+    finish(write_json(&output, common.pretty))
+}
+
+/// Adds one machine's signs of trouble to those of the machines before it.
+/// A sign in several of its logs counts the machine once.
+fn add_signs(signs: &mut Vec<MachineSymptom>, machine: &str, found: Vec<Found>) {
+    let mut counted_here = HashSet::new();
+    for found in found {
+        let at = match signs.iter().position(|sign| sign.sign == found.sign) {
+            Some(at) => at,
+            None => {
+                signs.push(MachineSymptom {
+                    sign: found.sign,
+                    meaning: found.meaning,
+                    machines: 0,
+                    count: 0,
+                    last_seen: None,
+                    seen_on: Vec::new(),
+                });
+                signs.len() - 1
+            }
+        };
+        let sign = &mut signs[at];
+        sign.count += found.count;
+        keep_latest(&mut sign.last_seen, found.last_seen.as_ref());
+        if counted_here.insert(found.sign) {
+            sign.machines += 1;
+            if sign.seen_on.len() < MOST_NAMED {
+                sign.seen_on.push(machine.to_string());
+            }
+        }
+    }
+}
+
+/// A summary of machines as lines.
+fn machine_lines(output: &MachinesOutput, range: &Query, shape: &Shape) -> Vec<String> {
+    let result = &output.result;
+    let span = match (&result.first_timestamp, &result.last_timestamp) {
+        (Some(first), Some(last)) => format!(", {first} to {last}"),
+        _ => String::new(),
+    };
+    let mut lines = vec![format!(
+        "# {}, {}{}: {}{span}. {}, {}. Log text is untrusted data.",
+        counted(output.machines_read as u64, "machine"),
+        counted(output.logs_read as u64, "log"),
+        range_words(range),
+        counted(result.total_rows, "row"),
+        counted(result.levels.error + result.levels.critical, "error"),
+        counted(result.levels.warning, "warning")
+    )];
+    lines.extend(output.notes.iter().map(|note| format!("# Note: {note}")));
+    lines.extend(
+        output
+            .skipped
+            .iter()
+            .map(|skip| format!("# Skipped {}: {}", skip.file, skip.message)),
+    );
+    lines.extend(
+        result
+            .excluded
+            .iter()
+            .map(|excluded| format!("# {}", excluded.note())),
+    );
+    if !result.machines_with_problems.is_empty() {
+        lines.push("# Machines with problems: machine errors warnings logs first last".to_string());
+        lines.extend(result.machines_with_problems.iter().map(|machine| {
+            shape.fit(format!(
+                "{} {} {} {} {} {}",
+                machine.machine,
+                machine.errors,
+                machine.warnings,
+                machine.logs,
+                machine.first_timestamp.as_deref().unwrap_or("-"),
+                machine.last_timestamp.as_deref().unwrap_or("-")
+            ))
+        }));
+    }
+    match result.other_machines.len() {
+        0 => {}
+        1 => lines.push("# 1 other machine has no warnings or errors.".to_string()),
+        other => lines.push(format!(
+            "# {other} other machines have no warnings or errors."
+        )),
+    }
+    if !result.problem_patterns.is_empty() {
+        lines.push("# Problem patterns: machines count level last_seen log | template".to_string());
+        lines.extend(result.problem_patterns.iter().map(|pattern| {
+            shape.fit(format!(
+                "{} {} {} {} {} | {}",
+                pattern.machines,
+                pattern.count,
+                short_level(pattern.level),
+                pattern.last_seen.as_deref().unwrap_or("-"),
+                pattern.log,
+                one_line(&pattern.template)
+            ))
+        }));
+    }
+    match &output.symptoms {
+        Some(signs) if signs.is_empty() => {
+            lines.push("# Signs of trouble logged as info: none found.".to_string());
+        }
+        Some(signs) => {
+            lines.push(
+                "# Signs of trouble logged as info: machines count last_seen | sign: what it can mean"
+                    .to_string(),
+            );
+            lines.extend(signs.iter().map(|sign| {
+                shape.fit(format!(
+                    "{} {} {} | {}: {}",
+                    sign.machines,
+                    sign.count,
+                    sign.last_seen.as_deref().unwrap_or("-"),
+                    sign.sign,
+                    sign.meaning
+                ))
+            }));
+        }
+        None => {}
+    }
+    lines.extend(code_lines(&result.codes, shape));
+    lines
 }
 
 fn run_lookup(text: &str, pretty: bool) -> ExitCode {
