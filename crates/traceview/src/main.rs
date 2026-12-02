@@ -9,6 +9,7 @@ mod gui;
 mod setup;
 mod symptoms;
 mod updates;
+mod zipped;
 
 use std::path::PathBuf;
 use std::process::ExitCode;

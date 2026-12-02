@@ -19,6 +19,7 @@ pub mod query;
 mod reader;
 pub mod summary;
 pub mod time;
+pub mod zips;
 
 pub use custom::CustomFormat;
 pub use encoding::Encoding;

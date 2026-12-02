@@ -1670,3 +1670,121 @@ fn help_and_version_succeed() {
     assert!(text.contains("Third-party notices for TraceView"));
     assert!(text.contains("accesskit_windows"));
 }
+
+/// A zip of these files, written into `folder`.
+fn write_zip(folder: &std::path::Path, name: &str, files: &[(&str, String)]) -> PathBuf {
+    use std::io::Write;
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    for (file, text) in files {
+        writer.start_file(*file, options).unwrap();
+        writer.write_all(text.as_bytes()).unwrap();
+    }
+    std::fs::create_dir_all(folder).unwrap();
+    let path = folder.join(name);
+    std::fs::write(&path, writer.finish().unwrap().into_inner()).unwrap();
+    path
+}
+
+/// Client logs as ConfigMgr collects them: AppEnforce.log with a rotated
+/// copy, another log, and a file that isn't a log.
+fn support_files() -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "CCM/Logs/AppEnforce.log",
+            sccm_row("Install failed with 1603", 22, 3),
+        ),
+        (
+            "CCM/Logs/AppEnforce.lo_",
+            sccm_row("Install failed with 1618", 21, 3),
+        ),
+        ("CCM/Logs/readme.md", "not a log".to_string()),
+        ("Other.log", sccm_row("All good", 22, 1)),
+    ]
+}
+
+#[test]
+fn a_zip_is_read_like_a_folder_with_all_its_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let zip = write_zip(dir.path(), "Support_1.zip", &support_files());
+
+    let json = stdout_json(&traceview(&["summarize", zip.to_str().unwrap()]));
+    assert_eq!(json["logs_read"], 3);
+    let problems = &json["result"]["logs_with_problems"][0];
+    assert_eq!(problems["file"], r"Support_1.zip\CCM\Logs\AppEnforce.log");
+    assert_eq!(problems["rotated_files"], 1);
+    assert_eq!(problems["errors"], 2);
+    assert_eq!(json["result"]["other_logs"][0], r"Support_1.zip\Other.log");
+
+    // A zip in a folder is read without --recurse, as it's a file there.
+    let json = stdout_json(&traceview(&[
+        "query",
+        dir.path().to_str().unwrap(),
+        "--min-level",
+        "error",
+        "--newest-first",
+    ]));
+    assert_eq!(json["result"]["total_matches"], 2);
+    assert_eq!(
+        json["result"]["rows"][0]["file"],
+        r"Support_1.zip\CCM\Logs\AppEnforce.log"
+    );
+    assert_eq!(
+        json["result"]["rows"][0]["message"],
+        "Install failed with 1603"
+    );
+}
+
+#[test]
+fn zips_in_subfolders_are_read_with_recurse() {
+    let dir = tempfile::tempdir().unwrap();
+    write_zip(&dir.path().join("PC1"), "Support_1.zip", &support_files());
+    write_zip(&dir.path().join("PC2"), "Support_2.zip", &support_files());
+    let folder = dir.path().to_str().unwrap();
+
+    assert_eq!(
+        stderr_code(&traceview(&["summarize", folder])),
+        "no_logs",
+        "without --recurse, the subfolders aren't read"
+    );
+    let json = stdout_json(&traceview(&["summarize", folder, "--recurse"]));
+    assert_eq!(json["logs_read"], 6);
+    let mut files: Vec<&str> = json["result"]["logs_with_problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|log| log["file"].as_str().unwrap())
+        .collect();
+    files.sort_unstable();
+    assert_eq!(
+        files,
+        [
+            r"PC1\Support_1.zip\CCM\Logs\AppEnforce.log",
+            r"PC2\Support_2.zip\CCM\Logs\AppEnforce.log"
+        ]
+    );
+}
+
+#[test]
+fn a_damaged_zip_in_a_folder_is_noted_and_one_given_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("good.log"), sccm_row("All good", 22, 1)).unwrap();
+    let broken = dir.path().join("broken.zip");
+    std::fs::write(&broken, "not a zip").unwrap();
+
+    let json = stdout_json(&traceview(&["query", dir.path().to_str().unwrap()]));
+    assert_eq!(json["result"]["total_matches"], 1);
+    let notes = json["notes"].as_array().unwrap();
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.as_str().unwrap().starts_with("Couldn't read ")
+                && note.as_str().unwrap().contains("broken.zip")),
+        "{notes:?}"
+    );
+
+    let output = traceview(&["query", broken.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stderr_code(&output), "open_failed");
+}

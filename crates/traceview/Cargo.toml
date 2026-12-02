@@ -23,6 +23,7 @@ tv-ui = { path = "../tv-ui" }
 [dev-dependencies]
 png = "0.18"
 tempfile = "3"
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
 
 [build-dependencies]
 winresource = "0.1.34"

@@ -106,7 +106,7 @@ fn known_places() -> Vec<Place> {
 }
 
 /// Logs are text files with these extensions. `.lo_` is a rotated SCCM log.
-fn is_log(path: &Path) -> bool {
+pub fn is_log(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {
