@@ -2,7 +2,9 @@
 
 Each release's changes, newest first. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.17.1
+
+AI agents learn what's new with each update: the skills `traceview setup` wrote are brought up to date the first time a new version runs, with no need to run setup again. Still a beta, tested on Windows 11.
 
 **AI agents**
 
