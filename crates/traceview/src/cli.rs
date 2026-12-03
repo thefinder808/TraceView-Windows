@@ -133,6 +133,9 @@ Summarize options:
                        machines first, to find what's unusual rather than what
                        every PC logs
 
+Times in summaries are as each log wrote them, its PC's local time, with no
+offset from UTC, as the index keeps none. Query a log to see its offset.
+
 With --format lines:
   --no-header          Leave out the lines starting with #, which say what
                        matched and how to get the next page (query and trace)

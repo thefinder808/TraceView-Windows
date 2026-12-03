@@ -120,7 +120,7 @@ The design for the GUI, and how it was measured, is in [GUI-DESIGN.md](GUI-DESIG
 
 **Severity.** Structured levels win: SCCM's `type` attribute, or a stated `ERROR:` or `[WARN]`. Otherwise whole-word keywords decide, using the same lists as the Mac app. Two deliberate exceptions: CBS and DISM lines can be raised above their stated level, because CBS writes real failures at `Info`, and `setupapi` logs go by their `!!!` and `!` markers alone, as their settings include words such as `Error Control`. Severity comes from the first 64 KiB of a message, and from at most about 1 MiB of a row while indexing.
 
-**Timestamps.** Stored as wall-clock time as the log wrote it. Time zones are read but not applied, so times only compare correctly within one zone. Formats with no year take it from the file's modified date. Merging relies on this, so files written in different time zones won't line up.
+**Timestamps.** Stored as wall-clock time as the log wrote it. Time zones are read but not applied, so times only compare correctly within one zone. Formats with no year take it from the file's modified date. Merging relies on this, so files written in different time zones won't line up. Summaries read times from the index, which keeps no zones, so theirs have no offset, while query rows add the offset a row states. `summarize --machines` compares each PC's local times as text, so machines in different zones mix, which the README and `--help` say.
 
 **Filtering.** The `regex` crate runs directly on bytes, in parallel, and guarantees linear-time matching, so a bad pattern can't hang the app. Level and time filters use only the index, with no file reads. Scans can be cancelled.
 
