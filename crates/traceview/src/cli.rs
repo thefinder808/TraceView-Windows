@@ -2718,7 +2718,7 @@ fn run_summarize(common: &Common, top: usize, range: &Query, shape: &Shape) -> E
         Ok(opened) => opened,
         Err(failure) => return fail(failure),
     };
-    let mut result = match summarize_logs(&opened, top, range) {
+    let mut result = match summarize_logs(&opened, top, top.min(summary::MAX_TOP), range) {
         Ok(result) => result,
         Err(error) => return fail(query_failure(&error)),
     };
@@ -2917,10 +2917,16 @@ impl LogPattern {
 }
 
 /// Summarizes each log with its rotated copies, then lists the ones with
-/// problems and the worst problems across all of them. A range, as from
-/// `--from` and `--to`, keeps only its rows.
-fn summarize_logs(opened: &[Opened], top: usize, range: &Query) -> Result<LogsSummary, QueryError> {
+/// problems and the worst `problems` problem patterns across all of them. A
+/// range, as from `--from` and `--to`, keeps only its rows.
+fn summarize_logs(
+    opened: &[Opened],
+    top: usize,
+    problems: usize,
+    range: &Query,
+) -> Result<LogsSummary, QueryError> {
     let top = top.clamp(1, summary::MAX_TOP);
+    let problems = problems.clamp(1, summary::MAX_PROBLEMS);
     let control = Control::default();
     // Each log's files, in the order the logs were first listed.
     let mut families: Vec<(String, Vec<&Opened>)> = Vec::new();
@@ -2958,7 +2964,7 @@ fn summarize_logs(opened: &[Opened], top: usize, range: &Query) -> Result<LogsSu
         };
         let mut found: Vec<LogPattern> = Vec::new();
         for file in &files {
-            let summary = summary::summarize_matching(&file.log, top, range, &control)?;
+            let summary = summary::summarize_with(&file.log, top, problems, range, &control)?;
             activity.absorb(&summary.activity);
             levels.absorb(&summary.levels);
             overview.rows += summary.total_rows;
@@ -3009,7 +3015,7 @@ fn summarize_logs(opened: &[Opened], top: usize, range: &Query) -> Result<LogsSu
             .then(b.pattern.count.cmp(&a.pattern.count))
             .then(a.file.cmp(&b.file))
     });
-    patterns.truncate(top);
+    patterns.truncate(problems);
     let codes = codes_in(
         patterns
             .iter()
@@ -3036,6 +3042,10 @@ fn summarize_logs(opened: &[Opened], top: usize, range: &Query) -> Result<LogsSu
 const MOST_MACHINES: usize = 1000;
 /// Machines named for each pattern or sign, so a list stays short.
 const MOST_NAMED: usize = 5;
+/// Problem patterns kept across all machines, so machines whose messages
+/// all differ can't take up all memory. Ones first seen past it aren't
+/// counted, and a note says how many.
+const MOST_PATTERNS: usize = 200_000;
 
 /// One machine's place in a summary of machines.
 #[derive(Serialize)]
@@ -3117,11 +3127,13 @@ struct MachinesOutput {
 
 /// The machines a `--machines` summary reads: each subfolder or zip in the
 /// folders given, and each zip given, named by the subfolder or by the zip's
-/// name without `.zip`.
+/// name without `.zip`. A folder and a zip of the same name, as unzipping
+/// leaves them, or ones in several of the folders given, are one machine,
+/// with all of them read.
 fn machines_in(
     paths: &[PathBuf],
     notes: &mut Vec<String>,
-) -> Result<Vec<(String, PathBuf)>, Failure> {
+) -> Result<Vec<(String, Vec<PathBuf>)>, Failure> {
     let stem = |path: &Path| {
         path.file_stem().map_or_else(
             || file_name_of(path),
@@ -3178,6 +3190,7 @@ fn machines_in(
             "found no subfolders or zips, one for each machine, in the folders given".to_string(),
         ));
     }
+    let mut machines = one_per_name(machines, notes);
     if machines.len() > MOST_MACHINES {
         notes.push(format!(
             "{} machines were found, and only the first {MOST_MACHINES} were read",
@@ -3186,6 +3199,82 @@ fn machines_in(
         machines.truncate(MOST_MACHINES);
     }
     Ok(machines)
+}
+
+/// Machines by name, ignoring case, each with all its folders and zips and
+/// none twice, in the order first found.
+fn one_per_name(
+    found: Vec<(String, PathBuf)>,
+    notes: &mut Vec<String>,
+) -> Vec<(String, Vec<PathBuf>)> {
+    let same = |path: &Path| path.to_string_lossy().to_lowercase();
+    let mut machines: Vec<(String, Vec<PathBuf>)> = Vec::new();
+    let mut by_name: HashMap<String, usize> = HashMap::new();
+    let mut shared = Vec::new();
+    for (name, path) in found {
+        match by_name.get(&name.to_lowercase()) {
+            Some(&at) => {
+                let (machine, paths) = &mut machines[at];
+                if !paths.iter().any(|known| same(known) == same(&path)) {
+                    if paths.len() == 1 {
+                        shared.push(machine.clone());
+                    }
+                    paths.push(path);
+                }
+            }
+            None => {
+                by_name.insert(name.to_lowercase(), machines.len());
+                machines.push((name, vec![path]));
+            }
+        }
+    }
+    if let Some(first) = shared.first() {
+        notes.push(format!(
+            "{} had more than one folder or zip, such as {first}, and each was read as one \
+             machine. If one is a copy of another, as when a zip is unzipped beside it, \
+             its rows count twice",
+            counted(shared.len() as u64, "machine")
+        ));
+    }
+    machines
+}
+
+/// A machine's logs from all its folders and zips, the newest of each
+/// first, up to the 500-log limit.
+fn machine_inputs(
+    paths: &[PathBuf],
+    scope: Scope,
+    notes: &mut Vec<String>,
+) -> Result<Vec<Input>, Failure> {
+    if let [path] = paths {
+        return expand(std::slice::from_ref(path), scope, notes);
+    }
+    let mut inputs = Vec::new();
+    let mut failures = Vec::new();
+    for path in paths {
+        match expand(std::slice::from_ref(path), scope, notes) {
+            Ok(found) => inputs.extend(found),
+            Err(failure) => failures.push((path, failure)),
+        }
+    }
+    if inputs.is_empty() {
+        // None could be read, which the last one's failure says.
+        return Err(failures.pop().map_or_else(
+            || ("no_logs", "found no logs".to_string()),
+            |(_, failure)| failure,
+        ));
+    }
+    for (path, (_, message)) in failures {
+        notes.push(format!("Couldn't read {}: {message}", path.display()));
+    }
+    if inputs.len() > MOST_LOGS {
+        notes.push(format!(
+            "its folders and zips have {} logs, so only {MOST_LOGS} were read",
+            inputs.len()
+        ));
+        inputs.truncate(MOST_LOGS);
+    }
+    Ok(inputs)
 }
 
 /// The log a pattern is in, for counting it across machines: its name, with
@@ -3222,9 +3311,12 @@ fn run_machines(common: &Common, top: usize, range: &Query, shape: &Shape) -> Ex
     let mut patterns: Vec<MachinePattern> = Vec::new();
     let mut known: HashMap<(String, Level, String), usize> = HashMap::new();
     let mut signs: Vec<MachineSymptom> = Vec::new();
-    for (machine, path) in &machines {
+    // Whether a pattern was first seen once `MOST_PATTERNS` were kept, and
+    // so wasn't counted.
+    let mut not_counted = false;
+    for (machine, paths) in &machines {
         let mut found_notes = Vec::new();
-        let opened = expand(std::slice::from_ref(path), scope, &mut found_notes)
+        let opened = machine_inputs(paths, scope, &mut found_notes)
             .and_then(|inputs| open_all(&inputs, common.no_cache));
         notes.extend(
             found_notes
@@ -3246,16 +3338,41 @@ fn run_machines(common: &Common, top: usize, range: &Query, shape: &Shape) -> Ex
             file: format!("{machine}\\{}", skip.file),
             ..skip
         }));
-        let summary = match summarize_logs(&opened, summary::MAX_TOP, range) {
-            Ok(summary) => summary,
+        // Every problem pattern on the machine is counted, up to the most
+        // a summary lists, not just the ones it would show. One seen once
+        // here can still be on every machine.
+        let read = summarize_logs(&opened, 1, summary::MAX_PROBLEMS, range).and_then(|summary| {
+            let found = if shape.symptoms {
+                Some(symptoms_in(&opened, range)?)
+            } else {
+                None
+            };
+            Ok((summary, found))
+        });
+        let (summary, found) = match read {
+            Ok(read) => read,
+            // A log that can't be read, as when a share drops, skips its
+            // machine rather than ending the summary of all of them.
+            Err(error @ QueryError::Io(_)) => {
+                let (code, message) = query_failure(&error);
+                skipped.push(Skipped {
+                    file: machine.clone(),
+                    code,
+                    message,
+                });
+                continue;
+            }
             Err(error) => return fail(query_failure(&error)),
         };
-        if shape.symptoms {
-            let found = match symptoms_in(&opened, range) {
-                Ok(found) => found,
-                Err(error) => return fail(query_failure(&error)),
-            };
+        if let Some(found) = found {
             add_signs(&mut signs, machine, found);
+        }
+        if summary.problem_patterns.len() >= summary::MAX_PROBLEMS {
+            notes.push(format!(
+                "{machine} has {most} problem patterns or more, so only the most severe and \
+                 frequent {most} were counted",
+                most = summary::MAX_PROBLEMS
+            ));
         }
         machines_read += 1;
         logs_read += opened.len();
@@ -3301,6 +3418,7 @@ fn run_machines(common: &Common, top: usize, range: &Query, shape: &Shape) -> Ex
                         }
                     }
                 }
+                None if patterns.len() >= MOST_PATTERNS => not_counted = true,
                 None => {
                     counted_here.insert(patterns.len());
                     known.insert(key, patterns.len());
@@ -3324,6 +3442,12 @@ fn run_machines(common: &Common, top: usize, range: &Query, shape: &Shape) -> Ex
         return fail((
             "open_failed",
             "couldn't read any of the machines".to_string(),
+        ));
+    }
+    if not_counted {
+        notes.push(format!(
+            "The machines have more than {MOST_PATTERNS} problem patterns, so those first seen \
+             after that weren't counted"
         ));
     }
 
