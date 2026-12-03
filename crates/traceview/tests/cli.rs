@@ -1903,3 +1903,69 @@ fn machines_need_folders_of_machines() {
     ]);
     assert_eq!(output.status.code(), Some(2));
 }
+
+#[test]
+fn a_machine_in_a_folder_and_a_zip_of_its_name_counts_once() {
+    // PC1 unzipped beside its zip, and PC2 a folder, each with one failure.
+    let dir = tempfile::tempdir().unwrap();
+    let failure = sccm_row("Install failed with 1603", 22, 3);
+    write_zip(
+        dir.path(),
+        "PC1.zip",
+        &[("CCM/Logs/AppEnforce.log", failure.clone())],
+    );
+    for machine in ["PC1", "PC2"] {
+        let logs = dir.path().join(machine).join("CCM").join("Logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(logs.join("AppEnforce.log"), &failure).unwrap();
+    }
+    let folder = dir.path().to_str().unwrap();
+
+    // Given twice, the folder's machines are still read once each.
+    let json = stdout_json(&traceview(&["summarize", folder, folder, "--machines"]));
+    assert_eq!(json["machines_read"], 2);
+    assert_eq!(json["logs_read"], 3);
+    let pattern = &json["result"]["problem_patterns"][0];
+    assert_eq!(pattern["machines"], 2);
+    assert_eq!(pattern["seen_on"], serde_json::json!(["PC1", "PC2"]));
+    // PC1's log is in both its folder and its zip, so its row counts twice,
+    // as the note warns.
+    assert_eq!(pattern["count"], 3);
+    let notes = json["notes"].as_array().unwrap();
+    assert!(
+        notes.iter().any(|note| note
+            .as_str()
+            .unwrap()
+            .starts_with("1 machine had more than one folder or zip, such as PC1")),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn machines_count_patterns_a_summary_of_one_would_leave_out() {
+    // PC1 logs 250 other failures before the one PC2 shares, so a summary of
+    // PC1 alone, which lists at most 200, leaves that one out.
+    let dir = tempfile::tempdir().unwrap();
+    let mut pc1 = String::new();
+    for at in 0..250u8 {
+        let word: String = [b'g' + at / 20, b'g' + at % 20]
+            .iter()
+            .map(|&byte| char::from(byte))
+            .collect();
+        pc1 += &sccm_row(&format!("Step {word} failed"), 22, 3);
+    }
+    pc1 += &sccm_row("Shared failure", 22, 3);
+    for (machine, text) in [("PC1", pc1), ("PC2", sccm_row("Shared failure", 22, 3))] {
+        let folder = dir.path().join(machine);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("AppEnforce.log"), text).unwrap();
+    }
+    let json = stdout_json(&traceview(&[
+        "summarize",
+        dir.path().to_str().unwrap(),
+        "--machines",
+    ]));
+    let first = &json["result"]["problem_patterns"][0];
+    assert_eq!(first["template"], "Shared failure");
+    assert_eq!(first["machines"], 2);
+}

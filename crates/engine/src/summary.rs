@@ -17,6 +17,9 @@ use std::sync::atomic::Ordering;
 
 pub const DEFAULT_TOP: usize = 20;
 pub const MAX_TOP: usize = 200;
+/// The most problem patterns `summarize_with` lists, for counting them across
+/// many logs rather than showing them.
+pub const MAX_PROBLEMS: usize = 5_000;
 const MAX_TEMPLATE_BYTES: usize = 200;
 /// An example keeps the pattern's real values, such as an exit code, so it's
 /// capped tighter than a query's messages.
@@ -345,7 +348,21 @@ pub fn summarize_matching(
     filter: &query::Query,
     control: &Control,
 ) -> Result<Summary, QueryError> {
+    summarize_with(log, top, top, filter, control)
+}
+
+/// As `summarize_matching`, but listing up to `problems` problem patterns, as
+/// many as `MAX_PROBLEMS`, however many top patterns are listed. Each costs a
+/// read of its example row.
+pub fn summarize_with(
+    log: &LogFile,
+    top: usize,
+    problems: usize,
+    filter: &query::Query,
+    control: &Control,
+) -> Result<Summary, QueryError> {
     let top = top.clamp(1, MAX_TOP);
+    let problems = problems.clamp(1, MAX_PROBLEMS);
     let rows = log.rows();
     let matcher = query::Matcher::new(filter)?;
     // Filters on text find their rows first. Others are answered by the index.
@@ -490,7 +507,7 @@ pub fn summarize_matching(
     });
     let problem_patterns = by_severity
         .iter()
-        .take(top)
+        .take(problems)
         .map(|(template, tally)| to_pattern(log, template, tally, &mut buffers))
         .collect::<io::Result<_>>()?;
 
@@ -751,6 +768,26 @@ mod tests {
         assert_eq!(summary.problem_patterns[0].template, "it failed");
         assert_eq!(summary.problem_patterns[1].template, "retrying now");
         assert_eq!(summary.top_patterns[0].template, "retrying now");
+    }
+
+    #[test]
+    fn problems_can_be_listed_past_the_top_for_counting() {
+        // 250 failures, each once, told apart by words rather than numbers.
+        let mut text = String::new();
+        for at in 0..250u8 {
+            let word: String = [b'g' + at / 20, b'g' + at % 20]
+                .iter()
+                .map(|&byte| char::from(byte))
+                .collect();
+            writeln!(text, "step {word} failed").unwrap();
+        }
+        let (_dir, log) = open(&text);
+        let shown = summarize(&log, MAX_TOP, &Control::default()).unwrap();
+        assert_eq!(shown.problem_patterns.len(), MAX_TOP);
+        let all = query::Query::default();
+        let counted = summarize_with(&log, 1, MAX_PROBLEMS, &all, &Control::default()).unwrap();
+        assert_eq!(counted.problem_patterns.len(), 250);
+        assert_eq!(counted.top_patterns.len(), 1);
     }
 
     #[test]
