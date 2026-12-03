@@ -807,7 +807,7 @@ fn excluded_rows_are_left_out_and_counted() {
     assert_eq!(json["result"]["levels"]["error"], 0);
     assert_eq!(
         json["excluded"],
-        serde_json::json!({"rows": 1, "errors": 1, "warnings": 0})
+        serde_json::json!({"rows": 1, "errors": 1, "warnings": 0, "by": ["--exclude"]})
     );
     let plain = stdout_json(&traceview(&["summarize", path]));
     assert!(plain.get("excluded").is_none());
@@ -2011,4 +2011,105 @@ fn machines_count_patterns_a_summary_of_one_would_leave_out() {
     let first = &json["result"]["problem_patterns"][0];
     assert_eq!(first["template"], "Shared failure");
     assert_eq!(first["machines"], 2);
+}
+
+/// Runs with settings of its own, as the window would save them, so the
+/// real ones are never read.
+fn traceview_with_settings(settings: &str, args: &[&str]) -> Output {
+    let app_data = tempfile::tempdir().unwrap();
+    let folder = app_data.path().join("TraceView");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("traceview.toml"), settings).unwrap();
+    Command::new(env!("CARGO_BIN_EXE_traceview"))
+        .args(args)
+        .env("APPDATA", app_data.path())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn noise_hidden_in_the_window_is_left_out_by_log_name_and_counted() {
+    let dir = machines_folder();
+    let noise = "[noise]\n\"appenforce.log\" = [\"Disk full\"]\n\"other.log\" = [\"Install failed with <n>\"]\n";
+    let pc1 = dir.path().join(r"PC1\CCM\Logs\AppEnforce.log");
+    let pc1 = pc1.to_str().unwrap();
+    let all = stdout_json(&traceview_with_settings(noise, &["query", pc1]));
+    assert_eq!(all["result"]["total_matches"], 6, "only when asked");
+    let json = stdout_json(&traceview_with_settings(
+        noise,
+        &["query", pc1, "--hide-noise"],
+    ));
+    assert_eq!(json["result"]["total_matches"], 1);
+    assert_eq!(
+        json["result"]["rows"][0]["message"], "Install failed with 1603",
+        "other.log's list isn't AppEnforce.log's"
+    );
+
+    let json = stdout_json(&traceview_with_settings(
+        noise,
+        &["summarize", pc1, "--hide-noise"],
+    ));
+    assert_eq!(json["result"]["levels"]["error"], 1);
+    assert_eq!(
+        json["excluded"],
+        serde_json::json!({"rows": 5, "errors": 5, "warnings": 0, "by": ["--hide-noise"]})
+    );
+
+    // Across machines, each machine's logs use their own names' lists, and
+    // a rotated copy, such as PC2's AppEnforce.lo_, uses its log's.
+    let folder = dir.path().to_str().unwrap();
+    let json = stdout_json(&traceview_with_settings(
+        noise,
+        &["summarize", folder, "--machines", "--hide-noise"],
+    ));
+    let patterns = json["result"]["problem_patterns"].as_array().unwrap();
+    assert_eq!(patterns.len(), 1, "{patterns:?}");
+    assert_eq!(patterns[0]["template"], "Install failed with <n>");
+    assert_eq!(patterns[0]["machines"], 2);
+    assert_eq!(json["result"]["excluded"]["rows"], 5);
+    let output = traceview_with_settings(
+        noise,
+        &[
+            "summarize",
+            folder,
+            "--machines",
+            "--hide-noise",
+            "--exclude",
+            "1618",
+            "--format",
+            "lines",
+        ],
+    );
+    let lines = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        lines.contains(
+            "# --exclude and --hide-noise left out 6 rows, with 6 errors and 0 warnings among them"
+        ),
+        "{lines}"
+    );
+
+    // Asking with nothing hidden in the window says how to hide something.
+    let output = traceview_with_settings("", &["query", pc1, "--hide-noise"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stderr_code(&output), "no_noise_lists");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Hide rows like this"));
+}
+
+#[test]
+fn rare_lists_the_patterns_on_the_fewest_machines_first() {
+    let dir = machines_folder();
+    let folder = dir.path().to_str().unwrap();
+    let widest = stdout_json(&traceview(&["summarize", folder, "--machines"]));
+    assert_eq!(
+        widest["result"]["problem_patterns"][0]["template"],
+        "Install failed with <n>"
+    );
+    let rare = stdout_json(&traceview(&["summarize", folder, "--machines", "--rare"]));
+    let first = &rare["result"]["problem_patterns"][0];
+    assert_eq!(first["template"], "Disk full");
+    assert_eq!(first["machines"], 1);
+
+    let output = traceview(&["summarize", folder, "--rare"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(stderr_code(&output), "usage");
 }

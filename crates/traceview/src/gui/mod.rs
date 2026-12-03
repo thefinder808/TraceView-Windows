@@ -55,6 +55,25 @@ pub fn saved_formats() -> Vec<Arc<CustomFormat>> {
         .unwrap_or_default()
 }
 
+/// Noise lists: the kinds of row hidden in the window, by log name.
+pub type NoiseLists = std::collections::BTreeMap<String, Vec<String>>;
+
+/// The noise lists in the saved settings, so the command line's
+/// `--hide-noise` hides what the window does. A missing or broken settings
+/// file gives none.
+pub fn saved_noise() -> NoiseLists {
+    settings::location()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| settings::parse(&text).ok())
+        .map(|saved| saved.noise)
+        .unwrap_or_default()
+}
+
+/// The kinds of row the noise lists hide in any of these logs.
+pub fn noise_for(lists: &NoiseLists, logs: &[PathBuf]) -> Vec<String> {
+    settings::hidden_in(lists, logs)
+}
+
 fn window_options() -> WindowOptions {
     WindowOptions {
         title: "TraceView".to_string(),
