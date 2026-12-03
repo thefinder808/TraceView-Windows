@@ -2,7 +2,9 @@
 
 Each release's changes, newest first. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.17.0
+
+The command line reads zips of logs, such as the client logs ConfigMgr collects, with no need to unzip them, and `summarize --machines` counts each problem by how many PCs have it, for logs collected from many PCs. Still a beta, tested on Windows 11.
 
 **Reading logs**
 
