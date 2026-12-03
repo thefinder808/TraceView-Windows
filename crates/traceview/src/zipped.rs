@@ -185,12 +185,13 @@ impl Archives {
             let _ = file.set_modified(modified);
         }
         drop(file);
-        let (mut opened, stats) = LogFile::open_with(&copy.0, None, formats, &AtomicU64::new(0))
+        // Opened as the log it copies, so a custom format meant for that
+        // log's name is used.
+        let opened = LogFile::open_copy(&copy.0, shown, formats, &AtomicU64::new(0))
             .map_err(|error| format!("couldn't open its copy: {error}"))?;
         drop(copy);
         self.unpacked += size;
-        opened.show_as(shown.to_path_buf());
-        Ok((opened, stats))
+        Ok(opened)
     }
 }
 
