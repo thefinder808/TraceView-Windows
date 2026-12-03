@@ -1980,12 +1980,12 @@ fn count_matches(
                         if rows.binary_search(&(row as u32)).is_err() {
                             return;
                         }
-                        let fields = log.fields(log.text(raw, &mut scratch));
+                        let text = log.text(raw, &mut scratch);
                         let key = if by == CountBy::Component {
-                            field(&encoding::display(fields.component)).to_string()
+                            field(&encoding::display(log.fields(text).component)).to_string()
                         } else {
-                            summary::normalize(fields.message, &mut template);
-                            encoding::display(&template).into_owned()
+                            // As noise lists name kinds of row, so the two agree.
+                            query::template_of(log, text, &mut template).into_owned()
                         };
                         bump(&mut counts, key, 1, (index, row as u32));
                     },

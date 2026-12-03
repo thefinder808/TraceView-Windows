@@ -63,6 +63,8 @@ const MAX_COPY_ROWS: usize = 100_000;
 const SAMPLE_ROWS: usize = 20;
 const FILTER_HINT: &str = "Filter (Ctrl+Shift+F): words, /regex/, level:warning, component:Name";
 const FIND_HINT: &str = "Find (Ctrl+F, then F3)";
+const NOTHING_HIDDEN: &str =
+    "No rows are hidden in this log. Right-click a row and choose Hide rows like this";
 
 /// Menu command numbers.
 pub mod command {
@@ -152,6 +154,12 @@ pub mod command {
     pub const REMOVE_SEARCH: u32 = 93;
     /// Watches the tab for new matching rows, or stops.
     pub const WATCH: u32 = 94;
+    /// Hides the rows like the selected one as noise, in every log of its name.
+    pub const HIDE_ROWS: u32 = 95;
+    /// Shows the rows hidden as noise in the tab, or hides them again.
+    pub const SHOW_HIDDEN: u32 = 96;
+    /// Lists the kinds of row hidden in the tab's logs, to show one again.
+    pub const HIDDEN_ROWS: u32 = 97;
     /// Themes from files, in the order they load, from this number on.
     pub const FILE_THEMES: u32 = 100;
     /// Layouts, the built-in ones first, from this number on.
@@ -177,6 +185,17 @@ pub enum ThemeChoice {
 fn builtin_theme_for(id: u32) -> Option<&'static Theme> {
     id.checked_sub(command::THEMES)
         .and_then(|index| Theme::ALL.get(index as usize).copied())
+}
+
+/// A row's template short enough for the status bar.
+fn shortened(template: &str) -> String {
+    const MOST_CHARS: usize = 60;
+    if template.chars().count() <= MOST_CHARS {
+        return template.to_string();
+    }
+    let mut short: String = template.chars().take(MOST_CHARS - 1).collect();
+    short.push('…');
+    short
 }
 
 /// Problems as one message: the first, and how many more there are.
@@ -1291,6 +1310,9 @@ impl Workspace {
         let now = self.current_layout("");
         let paused = self.active_tab().is_some_and(Tab::is_paused);
         let watching = self.active_tab().is_some_and(|tab| tab.watch.is_some());
+        let (any_hidden, showing_hidden) = self.active_tab().map_or((false, false), |tab| {
+            (!tab.hidden().is_empty(), tab.showing_hidden())
+        });
         // Shortcuts come from the keymap, so menus always show the current ones.
         let item = |label: &str, id: u32| MenuItem::command(label, &self.keymap.label_for(id), id);
         vec![
@@ -1340,6 +1362,12 @@ impl Workspace {
                     item("Filter...", command::FILTER),
                     item("Clear filter", command::CLEAR_FILTER),
                     item("Save filter as preset...", command::SAVE_PRESET),
+                    item("Hide rows like this", command::HIDE_ROWS),
+                    enabled(
+                        checked(item("Show hidden rows", command::SHOW_HIDDEN), showing_hidden),
+                        any_hidden,
+                    ),
+                    enabled(item("Hidden rows...", command::HIDDEN_ROWS), any_hidden),
                     item("Command palette...", command::PALETTE),
                     MenuItem::Separator,
                     checked(item("Sidebar", command::SIDEBAR), self.show_sidebar),
@@ -1882,6 +1910,24 @@ impl Workspace {
                 }
             }
             command::BOOKMARK => self.toggle_bookmark(None),
+            command::HIDE_ROWS => self.hide_rows_like(None),
+            command::SHOW_HIDDEN => match self.active_tab_mut() {
+                Some(tab) if !tab.hidden().is_empty() => {
+                    let show = !tab.showing_hidden();
+                    tab.set_show_hidden(show, &waker);
+                }
+                _ => self.notice = Some(NOTHING_HIDDEN.to_string()),
+            },
+            command::HIDDEN_ROWS => {
+                if self
+                    .active_tab()
+                    .is_some_and(|tab| !tab.hidden().is_empty())
+                {
+                    self.open_palette(Mode::Hidden, "", commands);
+                } else {
+                    self.notice = Some(NOTHING_HIDDEN.to_string());
+                }
+            }
             command::NEXT_BOOKMARK | command::PREVIOUS_BOOKMARK => {
                 if let Some(tab) = self.active_tab_mut() {
                     tab.step_bookmark(id == command::NEXT_BOOKMARK);
@@ -2715,6 +2761,31 @@ impl Workspace {
         entries
     }
 
+    /// The kinds of row hidden in the active tab's logs, each with the log
+    /// whose list has it.
+    fn hidden_entries(&self) -> Vec<(PaletteItem, Action)> {
+        let Some(tab) = self.active_tab() else {
+            return Vec::new();
+        };
+        let mut logs: Vec<(String, String)> = tab
+            .paths
+            .iter()
+            .map(|path| (settings::noise_key(path), settings::noise_name(path)))
+            .collect();
+        logs.sort();
+        logs.dedup_by(|second, first| second.0 == first.0);
+        let mut entries = Vec::new();
+        for (key, name) in logs {
+            for template in self.settings.noise.get(&key).into_iter().flatten() {
+                entries.push((
+                    PaletteItem::new(template, &format!("Hidden in {name}"), "Enter shows it", 0),
+                    Action::Unhide(key.clone(), template.clone()),
+                ));
+            }
+        }
+        entries
+    }
+
     /// Every command a shortcut can run, with its shortcut now, for the list
     /// of shortcuts. Commands outside the menus come after them.
     fn keys_entries(&self) -> Vec<(PaletteItem, Action)> {
@@ -2843,6 +2914,7 @@ impl Workspace {
                 })
                 .collect(),
             Mode::Watch => self.watch_entries(),
+            Mode::Hidden => self.hidden_entries(),
             Mode::Everything | Mode::SavePreset | Mode::SaveLayout => self.palette_entries(),
         };
         let mut palette = CommandPalette::open(mode, entries, rows, query);
@@ -3078,6 +3150,57 @@ impl Workspace {
         }
     }
 
+    /// Hides every row of the same kind as one row of the active tab, in each
+    /// log with that row's log's name: the row given, in the file or merged
+    /// timeline, or else the selected one.
+    fn hide_rows_like(&mut self, row: Option<usize>) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        let (log, template) = match tab.row_kind(row) {
+            Ok(kind) => kind,
+            Err(error) => {
+                self.notice = Some(error);
+                return;
+            }
+        };
+        match self.settings.hide(&log, &template) {
+            Ok(_) => {
+                self.notice = Some(format!(
+                    "Rows like \"{}\" are hidden in {}. {} shows them",
+                    shortened(&template),
+                    settings::noise_name(&log),
+                    self.command_named("Show hidden rows", command::SHOW_HIDDEN)
+                ));
+                self.save_settings();
+                self.noise_changed();
+                // Hiding a kind of row means wanting it out of sight now.
+                let waker = self.waker.clone();
+                if let Some(tab) = self.active_tab_mut() {
+                    tab.set_show_hidden(false, &waker);
+                }
+            }
+            Err(error) => self.notice = Some(error),
+        }
+    }
+
+    /// "View > Show hidden rows (Ctrl+Shift+H)", or without the shortcut if
+    /// it has none.
+    fn command_named(&self, label: &str, id: u32) -> String {
+        match self.keymap.label_for(id) {
+            shortcut if shortcut.is_empty() => format!("View > {label}"),
+            shortcut => format!("View > {label} ({shortcut})"),
+        }
+    }
+
+    /// Gives every tab its logs' noise lists, after one changed.
+    fn noise_changed(&mut self) {
+        let waker = self.waker.clone();
+        for tab in &mut self.tabs {
+            tab.set_hidden(self.settings.hidden_for(&tab.paths), &waker);
+        }
+    }
+
     /// Opens a row's menu at a point. It offers what applies to that row.
     fn open_row_menu(&mut self, view_row: usize, at: Point, from_keyboard: bool) {
         let Some(rows) = self.active_tab().and_then(Tab::rows) else {
@@ -3111,6 +3234,11 @@ impl Workspace {
                 bookmark,
                 &self.keymap.label_for(command::BOOKMARK),
                 command::BOOKMARK,
+            ),
+            MenuItem::command(
+                "Hide rows like this",
+                &self.keymap.label_for(command::HIDE_ROWS),
+                command::HIDE_ROWS,
             ),
         ];
         self.row_menu = Some(RowMenu {
@@ -3178,6 +3306,7 @@ impl Workspace {
     ) {
         match (command, target) {
             (Some(command::BOOKMARK), MenuTarget::Row(row)) => self.toggle_bookmark(Some(row)),
+            (Some(command::HIDE_ROWS), MenuTarget::Row(row)) => self.hide_rows_like(Some(row)),
             (Some(command::PIN_SEARCH), MenuTarget::Search(field, text)) => {
                 self.toggle_pin(field, &text);
             }
@@ -3377,6 +3506,19 @@ impl Workspace {
                     Some(Err(error)) => Some(error),
                     None => None,
                 };
+            }
+            Action::Unhide(key, template) => {
+                self.settings.unhide(&key, &template);
+                self.notice = Some(format!("Rows like \"{}\" show again", shortened(&template)));
+                self.save_settings();
+                self.noise_changed();
+                // Left open while more are hidden, to show several again.
+                if self
+                    .active_tab()
+                    .is_some_and(|tab| !tab.hidden().is_empty())
+                {
+                    self.open_palette(Mode::Hidden, "", commands);
+                }
             }
             Action::Tab(_)
             | Action::DeletePreset(_)
@@ -5111,6 +5253,120 @@ mod tests {
         }
     }
 
+    fn rows_shown(workspace: &Workspace, tab: usize) -> usize {
+        workspace.tabs[tab].rows().unwrap().row_count()
+    }
+
+    #[test]
+    fn hiding_rows_like_one_hides_its_kind_in_every_log_of_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = "2026-01-01 10:00:00 host app[1]: INFO: Source 1 added\n\
+            2026-01-01 10:00:01 host app[1]: WARN: Retry 1 of 3\n\
+            2026-01-01 10:00:02 host app[1]: INFO: Source 3 added\n\
+            2026-01-01 10:00:03 host app[1]: ERROR: Update 4 failed with 0x80240022\n\
+            2026-01-01 10:00:04 host app[1]: WARN: Retry 2 of 3\n\
+            2026-01-01 10:00:05 host app[1]: INFO: Source 12 added\n\
+            2026-01-01 10:00:06 host app[1]: INFO: Update 5 installed\n";
+        let paths: Vec<PathBuf> = [
+            r"pc1\WUAHandler.log",
+            r"pc2\WUAHandler.lo_",
+            r"pc1\Other.log",
+        ]
+        .iter()
+        .map(|name| {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            path
+        })
+        .collect();
+        let mut workspace = workspace();
+        workspace.open_paths(vec![paths[0].clone()]);
+        settle(&mut workspace, |workspace| {
+            workspace.tabs[0].document().is_some()
+        });
+
+        // Rows like the first one go, and only those.
+        right_click(&mut workspace, 0);
+        choose(&mut workspace, 3);
+        settle(&mut workspace, |workspace| rows_shown(workspace, 0) == 4);
+        let hidden = &workspace.settings().noise["wuahandler.log"];
+        assert_eq!(hidden.len(), 1);
+        assert!(hidden[0].contains("Source <n> added"), "{hidden:?}");
+        assert!(
+            workspace.status().contains("Rows like"),
+            "{}",
+            workspace.status()
+        );
+        settle(&mut workspace, |workspace| {
+            workspace.status().contains("3 hidden as noise")
+        });
+
+        // Hidden warnings and errors are counted, so none goes unseen.
+        workspace.tabs[0].select_file_row(1);
+        workspace.run_command(command::HIDE_ROWS, &mut Commands::default());
+        settle(&mut workspace, |workspace| rows_shown(workspace, 0) == 2);
+        settle(&mut workspace, |workspace| {
+            workspace
+                .status()
+                .contains("5 hidden as noise, 2 of them warnings or errors")
+        });
+
+        // A log of the same name, from anywhere, hides them too. Others don't.
+        workspace.open_paths(vec![paths[1].clone()]);
+        workspace.open_paths(vec![paths[2].clone()]);
+        settle(&mut workspace, |workspace| {
+            workspace.tabs.len() == 3 && workspace.tabs.iter().all(|tab| tab.document().is_some())
+        });
+        settle(&mut workspace, |workspace| rows_shown(workspace, 1) == 2);
+        assert_eq!(rows_shown(&workspace, 2), 7);
+        assert!(workspace.tabs[2].hidden().is_empty());
+
+        // Show hidden rows shows them for now, and hides them again.
+        workspace.active = 0;
+        workspace.run_command(command::SHOW_HIDDEN, &mut Commands::default());
+        settle(&mut workspace, |workspace| rows_shown(workspace, 0) == 7);
+        assert!(workspace.status().contains("Showing 5 hidden rows"));
+        assert_eq!(rows_shown(&workspace, 1), 2, "only in this tab");
+        workspace.run_command(command::SHOW_HIDDEN, &mut Commands::default());
+        settle(&mut workspace, |workspace| rows_shown(workspace, 0) == 2);
+
+        // New rows of a hidden kind are hidden as they arrive.
+        write_line(&paths[0], "INFO", "Source 40 added");
+        write_line(&paths[0], "INFO", "Update 6 installed");
+        settle(&mut workspace, |workspace| rows_shown(workspace, 0) == 3);
+
+        // Hidden rows lists each kind, and choosing one shows it again.
+        workspace.run_command(command::HIDDEN_ROWS, &mut Commands::default());
+        let palette = workspace.palette.as_ref().expect("it lists them");
+        assert_eq!(palette.mode(), Mode::Hidden);
+        let Some(Action::Unhide(key, template)) = palette.action_at(0) else {
+            panic!("the first entry shows a kind again");
+        };
+        assert_eq!(key, "wuahandler.log");
+        workspace.choose_palette_match(0, &mut Commands::default());
+        assert!(workspace.status().contains("show again"));
+        assert!(!workspace.settings().noise["wuahandler.log"].contains(&template));
+        settle(&mut workspace, |workspace| rows_shown(workspace, 0) == 7);
+        assert_eq!(
+            workspace.palette.as_ref().map(CommandPalette::mode),
+            Some(Mode::Hidden),
+            "it stays open while more are hidden"
+        );
+        workspace.palette = None;
+        workspace.perform(
+            Action::Unhide(key, workspace.settings().noise["wuahandler.log"][0].clone()),
+            &mut Commands::default(),
+        );
+        assert!(workspace.settings().noise.is_empty());
+        settle(&mut workspace, |workspace| {
+            rows_shown(workspace, 0) == 9 && rows_shown(workspace, 1) == 7
+        });
+        assert!(workspace.palette.is_none(), "nothing's left to list");
+        workspace.run_command(command::SHOW_HIDDEN, &mut Commands::default());
+        assert!(workspace.status().contains("No rows are hidden"));
+    }
+
     #[test]
     fn a_watched_log_alerts_on_new_matching_rows_and_comes_back_to_them() {
         let dir = tempfile::tempdir().unwrap();
@@ -5723,7 +5979,12 @@ mod tests {
         // The log opens at its newest rows, so row 95 is on screen.
         assert_eq!(
             right_click(&mut workspace, 95),
-            ["Copy message", "Copy row", "Add bookmark"]
+            [
+                "Copy message",
+                "Copy row",
+                "Add bookmark",
+                "Hide rows like this"
+            ]
         );
         assert_eq!(
             workspace.tabs[0].cursor_file_row(),
@@ -5752,7 +6013,12 @@ mod tests {
         workspace.tabs[0].view.select(96, true);
         assert_eq!(
             right_click(&mut workspace, 94),
-            ["Copy messages", "Copy rows", "Add bookmark"]
+            [
+                "Copy messages",
+                "Copy rows",
+                "Add bookmark",
+                "Hide rows like this"
+            ]
         );
         assert_eq!(workspace.tabs[0].view.selection(), Some(92..=96));
         choose(&mut workspace, 1);

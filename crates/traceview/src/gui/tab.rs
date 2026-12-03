@@ -26,6 +26,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 use tv_engine::merge::{self, MergedRow};
 use tv_engine::overview as counting;
+use tv_engine::query::Query;
 use tv_engine::{CacheUse, Change, Control, CustomFormat, Level, LogFile, OpenStats};
 use tv_platform::Waker;
 use tv_ui::text_field::TextField;
@@ -358,6 +359,15 @@ pub struct Tab {
     pub overview: Overview,
     /// The level the active severity chip filters to.
     pub chip: Option<Level>,
+    /// Kinds of row hidden as noise in this tab's logs, as templates.
+    hidden: Vec<String>,
+    /// Shows the rows hidden as noise anyway, for now.
+    show_hidden: bool,
+    /// The rows of the hidden kinds, found apart from the filter, to count.
+    noise: Option<Matches>,
+    /// How many rows are of the hidden kinds, and how many of those are
+    /// warnings or errors.
+    noise_counts: Option<(usize, usize)>,
     /// Keep the newest rows in view as they arrive. True while the view is at
     /// the bottom, which is where a log opens.
     pub following: bool,
@@ -415,6 +425,10 @@ impl Tab {
             message: None,
             overview: Overview::default(),
             chip: None,
+            hidden: Vec::new(),
+            show_hidden: false,
+            noise: None,
+            noise_counts: None,
             following: true,
             watch: None,
             alert: None,
@@ -618,6 +632,10 @@ impl Tab {
                         merging: None,
                         merge_stale: false,
                     });
+                    self.hidden = settings.hidden_for(&self.paths);
+                    if !self.hidden.is_empty() {
+                        self.hidden_changed(waker);
+                    }
                     changed = true;
                 }
                 Ok(Err(error)) => {
@@ -679,10 +697,16 @@ impl Tab {
                     if let Some(row) = keep {
                         self.select_file_row(row);
                     }
-                    self.message = Some(format!(
-                        "Filter shows {} rows ({seconds:.2} s)",
-                        with_commas(shown)
-                    ));
+                    let only_hiding =
+                        self.filter_field.text().trim().is_empty() && self.chip.is_none();
+                    self.message = Some(if only_hiding {
+                        format!(
+                            "{} rows shown, with noise hidden ({seconds:.2} s)",
+                            with_commas(shown)
+                        )
+                    } else {
+                        format!("Filter shows {} rows ({seconds:.2} s)", with_commas(shown))
+                    });
                     changed = true;
                 }
                 Err(error) => {
@@ -696,6 +720,20 @@ impl Tab {
             match filter.poll(waker) {
                 Ok(updated) => changed |= updated,
                 Err(error) => {
+                    self.message = Some(error);
+                    changed = true;
+                }
+            }
+        }
+        if let Some(noise) = &mut self.noise {
+            match noise.poll(waker) {
+                Ok(false) => {}
+                Ok(true) => {
+                    self.noise_counts = self.count_noise();
+                    changed = true;
+                }
+                Err(error) => {
+                    self.noise = None;
                     self.message = Some(error);
                     changed = true;
                 }
@@ -818,10 +856,15 @@ impl Tab {
             let Some(target) = self.document().map(Document::target) else {
                 return;
             };
-            for matches in [&mut self.filter, &mut self.next_filter, &mut self.find]
-                .into_iter()
-                .flatten()
-                .chain(self.watch.as_mut().map(Watch::matches_mut))
+            for matches in [
+                &mut self.filter,
+                &mut self.next_filter,
+                &mut self.find,
+                &mut self.noise,
+            ]
+            .into_iter()
+            .flatten()
+            .chain(self.watch.as_mut().map(Watch::matches_mut))
             {
                 matches.restart(target.clone(), true, waker);
             }
@@ -830,10 +873,15 @@ impl Tab {
             self.details.refresh();
             self.message = Some("The file was replaced, so it was read again".to_string());
         } else {
-            for matches in [&mut self.filter, &mut self.next_filter, &mut self.find]
-                .into_iter()
-                .flatten()
-                .chain(self.watch.as_mut().map(Watch::matches_mut))
+            for matches in [
+                &mut self.filter,
+                &mut self.next_filter,
+                &mut self.find,
+                &mut self.noise,
+            ]
+            .into_iter()
+            .flatten()
+            .chain(self.watch.as_mut().map(Watch::matches_mut))
             {
                 matches.changed_from(first, waker);
             }
@@ -869,10 +917,15 @@ impl Tab {
                 usize::from(merged.source) == source && merged.row as usize == row
             })
         });
-        for matches in [&mut self.filter, &mut self.next_filter, &mut self.find]
-            .into_iter()
-            .flatten()
-            .chain(self.watch.as_mut().map(Watch::matches_mut))
+        for matches in [
+            &mut self.filter,
+            &mut self.next_filter,
+            &mut self.find,
+            &mut self.noise,
+        ]
+        .into_iter()
+        .flatten()
+        .chain(self.watch.as_mut().map(Watch::matches_mut))
         {
             matches.restart(target.clone(), false, waker);
         }
@@ -888,11 +941,21 @@ impl Tab {
         true
     }
 
-    /// Filters to rows matching the filter box. An empty box shows every row.
+    /// Filters to rows matching the filter box. An empty box shows every row,
+    /// but for any hidden as noise.
     pub fn apply_filter(&mut self, waker: &Waker) {
+        if self.refilter(waker) {
+            self.message = Some("Filter cleared".to_string());
+        }
+    }
+
+    /// Filters again, as the filter box, the severity chip and the noise
+    /// list say. Returns true if nothing is filtered now.
+    fn refilter(&mut self, waker: &Waker) -> bool {
         let text = self.filter_field.text().trim().to_string();
         self.next_filter = None;
-        if text.is_empty() && self.chip.is_none() {
+        let hiding = self.hiding();
+        if text.is_empty() && self.chip.is_none() && !hiding {
             let keep = self.cursor_file_row();
             self.filter = None;
             let count = self.rows().map_or(0, |rows| rows.row_count());
@@ -900,20 +963,110 @@ impl Tab {
             if let Some(row) = keep {
                 self.select_file_row(row);
             }
-            self.message = Some("Filter cleared".to_string());
-            return;
+            return true;
         }
         let Some(target) = self.document().map(Document::target) else {
-            return;
+            return false;
         };
         match search::parse(&text) {
             Ok(mut query) => {
                 query.level = self.chip;
+                if hiding {
+                    query.hide_templates = self.hidden.clone();
+                }
                 self.next_filter = Some(Matches::start(target, query, waker));
                 self.message = None;
             }
             Err(error) => self.message = Some(error),
         }
+        false
+    }
+
+    /// Whether rows of the kinds hidden as noise are left out now.
+    pub fn hiding(&self) -> bool {
+        !self.show_hidden && !self.hidden.is_empty()
+    }
+
+    /// The kinds of row hidden as noise in this tab's logs.
+    pub fn hidden(&self) -> &[String] {
+        &self.hidden
+    }
+
+    pub fn showing_hidden(&self) -> bool {
+        self.show_hidden
+    }
+
+    /// The log a row of the tab comes from, and the row's template, to hide
+    /// rows of its kind: the row given, in the file or merged timeline, or
+    /// else the selected one.
+    pub fn row_kind(&self, row: Option<usize>) -> Result<(PathBuf, String), String> {
+        let row = row
+            .or_else(|| self.cursor_file_row())
+            .ok_or("Select a row, then hide rows like it")?;
+        let document = self.document().ok_or("The log isn't open yet")?;
+        let (source, row) = document.locate(row).ok_or("That row is gone")?;
+        let source = &document.sources[source];
+        let log = source
+            .log
+            .read()
+            .map_err(|_| "The log is unavailable".to_string())?;
+        let template = tv_engine::query::read_template(&log, row)
+            .map_err(|error| format!("Couldn't read the row: {error}"))?;
+        Ok((source.path.clone(), template))
+    }
+
+    /// Hides a new list of kinds of row, as hiding or showing one changed it.
+    pub fn set_hidden(&mut self, hidden: Vec<String>, waker: &Waker) {
+        if hidden != self.hidden {
+            self.hidden = hidden;
+            self.hidden_changed(waker);
+        }
+    }
+
+    /// Shows the rows hidden as noise, or hides them again.
+    pub fn set_show_hidden(&mut self, show: bool, waker: &Waker) {
+        if show != self.show_hidden {
+            self.show_hidden = show;
+            self.refilter(waker);
+        }
+    }
+
+    /// Finds the rows of the hidden kinds, to count them, and filters again,
+    /// once the log is open.
+    fn hidden_changed(&mut self, waker: &Waker) {
+        let Some(target) = self.document().map(Document::target) else {
+            return;
+        };
+        self.noise_counts = None;
+        self.noise = (!self.hidden.is_empty()).then(|| {
+            let query = Query {
+                templates: self.hidden.clone(),
+                ..Query::default()
+            };
+            Matches::start(target, query, waker)
+        });
+        self.refilter(waker);
+    }
+
+    /// How many rows are of the hidden kinds, and how many of those are
+    /// warnings or errors, so hiding never leaves a problem out unseen.
+    fn count_noise(&self) -> Option<(usize, usize)> {
+        let rows = self.noise.as_ref()?.rows()?;
+        let document = self.document()?;
+        let logs: Vec<_> = document
+            .sources
+            .iter()
+            .map(|source| source.log.read().ok())
+            .collect::<Option<_>>()?;
+        let serious = rows
+            .iter()
+            .filter(|row| {
+                document
+                    .locate(**row as usize)
+                    .is_some_and(|(source, row)| logs[source].level(row) >= Level::Warning)
+            })
+            .count();
+        Some((rows.len(), serious))
     }
 
     /// Filters to one level, as clicking a severity chip does, or back to every
@@ -1194,6 +1347,17 @@ impl Tab {
         let mut parts = vec![format!("{} rows", with_commas(total))];
         if let Some(filter) = self.filter_rows() {
             parts.push(format!("{} shown", with_commas(filter.len())));
+        }
+        if let Some((noise, serious)) = self.noise_counts.filter(|(noise, _)| *noise > 0) {
+            let noise = with_commas(noise);
+            parts.push(match (self.hiding(), serious) {
+                (false, _) => format!("Showing {noise} hidden rows"),
+                (true, 0) => format!("{noise} hidden as noise"),
+                (true, serious) => format!(
+                    "{noise} hidden as noise, {} of them warnings or errors",
+                    with_commas(serious)
+                ),
+            });
         }
         if let Some(next) = &self.next_filter {
             parts.push(format!("Filtering {}%", next.percent_done()));

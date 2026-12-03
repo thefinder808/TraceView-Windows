@@ -31,6 +31,9 @@ pub enum Action {
     ResetKeys,
     /// Watches the tab for new rows matching this.
     Watch(String),
+    /// Shows a kind of row again: the name its log's noise list is kept
+    /// under, and the row's template.
+    Unhide(String, String),
     /// A hint that does nothing when chosen.
     Nothing,
 }
@@ -50,6 +53,8 @@ pub enum Mode {
     EventLogs,
     /// Asks what to watch the tab for, offering the boxes' searches.
     Watch,
+    /// Lists the kinds of row hidden in the tab's logs, to show one again.
+    Hidden,
 }
 
 /// What happened, for the workspace to act on.
@@ -117,6 +122,7 @@ impl CommandPalette {
             Mode::Watch => {
                 "Watch for new rows matching, as in the filter box: exit code level:error"
             }
+            Mode::Hidden => "Type to find a kind of hidden row, then press Enter to show it again",
         }
     }
 
@@ -131,6 +137,7 @@ impl CommandPalette {
             Mode::Keys => "Keyboard shortcuts",
             Mode::EventLogs => "Open an event log",
             Mode::Watch => "Watch for matches",
+            Mode::Hidden => "Hidden rows",
         }
     }
 
@@ -221,7 +228,7 @@ impl CommandPalette {
                 listed.extend(self.everything.iter().cloned());
                 listed
             }
-            Mode::Font(_) | Mode::Keys | Mode::EventLogs => self.everything.clone(),
+            Mode::Font(_) | Mode::Keys | Mode::EventLogs | Mode::Hidden => self.everything.clone(),
         };
         let (mut items, actions): (Vec<PaletteItem>, Vec<Action>) = listed.into_iter().unzip();
         for (id, item) in items.iter_mut().enumerate() {
