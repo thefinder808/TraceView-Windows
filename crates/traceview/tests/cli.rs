@@ -2,7 +2,7 @@
 //! JSON shape, exit codes and error reporting.
 
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 const SCCM_LOG: &str = concat!(
@@ -1642,6 +1642,49 @@ fn setup_says_what_it_would_change_and_changes_nothing_unanswered() {
         text.contains("nothing to remove") || text.contains("Nothing changed"),
         "{text}"
     );
+}
+
+#[test]
+fn the_installed_copy_brings_its_skill_up_to_date_but_setup_asks_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let local = dir.path().join("local");
+    let installed = local.join(r"Programs\TraceView\traceview.exe");
+    std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_traceview"), &installed).unwrap();
+    let skill = home.join(r".claude\skills\traceview\SKILL.md");
+    std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
+    let older = "---\nname: traceview\ndescription: Older\nmetadata:\n  written-by: traceview setup\n---\n\nAn older version's text\n";
+    std::fs::write(&skill, older).unwrap();
+    let run_from = |exe: &Path, args: &[&str]| {
+        Command::new(exe)
+            .args(args)
+            .env("USERPROFILE", &home)
+            .env("LOCALAPPDATA", &local)
+            .env("APPDATA", dir.path().join("roaming"))
+            .env_remove("CODEX_HOME")
+            .output()
+            .unwrap()
+    };
+    let run = |args: &[&str]| run_from(&installed, args);
+
+    // A copy kept anywhere else, such as a build, leaves it alone.
+    let elsewhere = Path::new(env!("CARGO_BIN_EXE_traceview"));
+    assert!(run_from(elsewhere, &["--version"]).status.success());
+    assert_eq!(std::fs::read_to_string(&skill).unwrap(), older);
+
+    // Unanswered, setup changes nothing, as it says.
+    let output = run(&["setup"]);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("Update its skill for Claude Code"), "{text}");
+    assert!(text.contains("Nothing changed"), "{text}");
+    assert_eq!(std::fs::read_to_string(&skill).unwrap(), older);
+
+    // Any other run of the installed copy brings it up to date.
+    assert!(run(&["--version"]).status.success());
+    let text = std::fs::read_to_string(&skill).unwrap();
+    assert!(text.contains("--machines"), "{text}");
+    assert!(text.contains(&installed.display().to_string()), "{text}");
 }
 
 #[test]

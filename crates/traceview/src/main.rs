@@ -28,6 +28,12 @@ fn main() -> ExitCode {
         return gui::run_bench(&args[1..]);
     }
 
+    // Setup says what it will change and asks first, so it's left to do any
+    // update to the skills itself.
+    if args.first().is_none_or(|command| command != "setup") {
+        setup::refresh_skills();
+    }
+
     match args.as_slice() {
         [] => gui::run(None),
         [path] if !path.starts_with('-') && !cli::is_command(path) => {

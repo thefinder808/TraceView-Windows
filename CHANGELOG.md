@@ -2,6 +2,12 @@
 
 Each release's changes, newest first. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+**AI agents**
+
+- When TraceView updates itself, the new version brings the AI agent skills that `traceview setup` wrote up to date the first time it runs, from the viewer or the command line, so agents learn its new features once they restart. Before, the skills kept describing the version they were set up with until setup was run again. It only rewrites a skill that still has its `written-by: traceview setup` line, and never adds one.
+
 ## 0.17.0
 
 The command line reads zips of logs, such as the client logs ConfigMgr collects, with no need to unzip them, and `summarize --machines` counts each problem by how many PCs have it, for logs collected from many PCs. Still a beta, tested on Windows 11.
