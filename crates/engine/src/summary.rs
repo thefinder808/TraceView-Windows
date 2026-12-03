@@ -214,7 +214,8 @@ fn is_guid(bytes: &[u8]) -> bool {
 /// Whether the word `bytes` starts with is a hex value without `0x`, such as
 /// a hash, or a thread ID like `4cc8`: only hex digits, with a letter among
 /// them, and a digit too unless it's 8 long or more. So words such as `cafe`
-/// stay, and plain numbers are left to be numbers.
+/// stay, and plain numbers are left to be numbers. A short ID of only
+/// letters, such as `abc`, stays a word too, as it can't be told from one.
 fn is_hex_word(bytes: &[u8]) -> bool {
     let run = hex_run(bytes);
     let word = &bytes[..run];
@@ -249,8 +250,12 @@ pub fn normalize(message: &[u8], output: &mut Vec<u8>) {
             output.extend_from_slice(b"<hex>");
             at += 2 + hex_run(&rest[2..]);
         } else if starts_word && is_hex_word(rest) {
-            output.extend_from_slice(b"<hex>");
-            at += hex_run(rest);
+            // A short one, as a thread ID is, is a number, as the same kind
+            // of ID with only digits would be, so the two group together.
+            let run = hex_run(rest);
+            let value: &[u8] = if run < 8 { b"<n>" } else { b"<hex>" };
+            output.extend_from_slice(value);
+            at += run;
         } else if byte.is_ascii_digit() {
             output.extend_from_slice(b"<n>");
             at += rest.iter().take_while(|byte| byte.is_ascii_digit()).count();
@@ -570,12 +575,16 @@ mod tests {
     #[test]
     fn a_short_hex_id_is_one_value_so_machines_group_together() {
         // A thread ID differs from PC to PC. Read as numbers around letters,
-        // the same message made a pattern of its own on each.
-        assert_eq!(normalized("tid(4cc8) failed"), "tid(<hex>) failed");
-        assert_eq!(normalized("tid(1a2f) failed"), "tid(<hex>) failed");
-        assert_eq!(normalized("PID=4436 TID=b7c"), "PID=<n> TID=<hex>");
+        // the same message made a pattern of its own on each. One with only
+        // digits is a number, so one with letters is too.
+        assert_eq!(normalized("tid(4cc8) failed"), "tid(<n>) failed");
+        assert_eq!(normalized("tid(1a2f) failed"), "tid(<n>) failed");
+        assert_eq!(normalized("tid(2834) failed"), "tid(<n>) failed");
+        assert_eq!(normalized("PID=4436 TID=b7c"), "PID=<n> TID=<n>");
         // Without a digit, a short word of hex letters is still a word.
         assert_eq!(normalized("TID=abc"), "TID=abc");
+        // A long one is a hex value, as a hash is.
+        assert_eq!(normalized("hash 1a2b3c4d"), "hash <hex>");
     }
 
     #[test]

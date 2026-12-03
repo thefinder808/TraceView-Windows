@@ -139,7 +139,7 @@ A zip is read like a folder with all its subfolders, whether it's named or found
 .\traceview.exe summarize \\server\share\Logs --recurse --format lines
 ```
 
-For logs from many PCs, kept one folder or zip per PC, `summarize --machines` takes each subfolder or zip as one machine, and a folder and a zip of the same name as the same one. It summarizes each machine on its own, with all its folders and up to 500 logs, then lists the machines with problems and counts each problem pattern by how many machines have it, naming the first few. A problem on 300 PCs comes before one repeated 10,000 times on one PC, and the same message groups across PCs whatever its thread IDs. Up to 1,000 machines are read, one at a time, so memory stays low:
+For logs from many PCs, kept one folder or zip per PC, `summarize --machines` takes each subfolder or zip as one machine, and a folder and a zip of the same name as the same one. It summarizes each machine on its own, with all its folders and up to 500 logs, then lists the machines with problems and counts each problem pattern by how many machines have it, naming the first few. A problem on 300 PCs comes before one repeated 10,000 times on one PC, and the same message groups across PCs even when a thread ID in it, such as `tid(4cc8)`, differs. Up to 1,000 machines are read, one at a time, so memory stays low:
 
 ```powershell
 .\traceview.exe summarize \\server\share\Buckets\0x80070070 --machines --format lines
