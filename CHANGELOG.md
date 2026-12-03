@@ -2,7 +2,9 @@
 
 Each release's changes, newest first. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.18.0
+
+Noise lists hide the rows you always skip, such as the ones every scan writes to `WUAHandler.log`: right-click one and choose Hide rows like this, and every row of its kind goes, in that log from any PC. `--hide-noise` leaves the same rows out on the command line, and `summarize --machines --rare` puts the problems on the fewest PCs first. Still a beta, tested on Windows 11.
 
 **Viewer**
 
@@ -18,7 +20,7 @@ Each release's changes, newest first. Versions follow [Semantic Versioning](http
 
 **AI agents**
 
-- The skill mentions `--rare` and `--hide-noise`. Copies set up for agents update it themselves.
+- The skill mentions `--rare`, `--hide-noise` and `--from 7d`. Copies set up for agents update it themselves.
 
 **Error Lookup**
 
