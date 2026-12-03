@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use tv_engine::merge::MergedRow;
 use tv_engine::query::{self, Matcher, Query};
+use tv_engine::time::time_ago;
 use tv_engine::{Control, Level};
 use tv_platform::Waker;
 
@@ -63,8 +64,13 @@ pub fn parse(text: &str) -> Result<Query, String> {
             }
             "component" | "comp" => query.component = Some(value.to_string()),
             "thread" => query.thread = Some(value.to_string()),
-            "from" | "after" => query.from = Some(value.to_string()),
-            "to" | "before" => query.to = Some(value.to_string()),
+            // A span back from now, such as 7d, is read as the time then.
+            "from" | "after" => {
+                query.from = Some(time_ago(value).unwrap_or_else(|| value.to_string()));
+            }
+            "to" | "before" => {
+                query.to = Some(time_ago(value).unwrap_or_else(|| value.to_string()));
+            }
             // Anything else with a colon, like a URL or "error:", is just text.
             _ => free_text.push(word),
         }
@@ -364,6 +370,18 @@ mod tests {
         assert_eq!(query.thread.as_deref(), Some("4128"));
         assert_eq!(query.from.as_deref(), Some("2026-01-16"));
         assert_eq!(query.to.as_deref(), Some("2026-01-17"));
+    }
+
+    #[test]
+    fn a_span_back_from_now_is_read_as_the_time_then() {
+        let query = parse("from:7d to:1h").unwrap();
+        let from = query.from.unwrap();
+        assert_eq!(from.len(), 19, "{from}");
+        assert!(from < query.to.unwrap());
+        assert_eq!(
+            parse("from:2026-01-16").unwrap().from.as_deref(),
+            Some("2026-01-16")
+        );
     }
 
     #[test]

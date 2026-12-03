@@ -2113,3 +2113,30 @@ fn rare_lists_the_patterns_on_the_fewest_machines_first() {
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(stderr_code(&output), "usage");
 }
+
+#[test]
+fn times_can_be_given_as_a_span_back_from_now() {
+    // Rows far from now, so the result doesn't depend on this PC's zone.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.log");
+    std::fs::write(
+        &path,
+        "2020-01-01 10:00:00 host app[1]: long ago\n2099-01-01 10:00:00 host app[1]: far ahead\n",
+    )
+    .unwrap();
+    let path = path.to_str().unwrap();
+    let recent = stdout_json(&traceview(&["query", path, "--from", "30d"]));
+    assert_eq!(recent["result"]["total_matches"], 1);
+    assert_eq!(recent["result"]["rows"][0]["message"], "far ahead");
+    let older = stdout_json(&traceview(&["query", path, "--to", "12h"]));
+    assert_eq!(older["result"]["total_matches"], 1);
+    assert_eq!(older["result"]["rows"][0]["message"], "long ago");
+
+    // Output names the time used, not the span.
+    let lines = lines_of(&["summarize", path, "--from", "7d", "--format", "lines"]);
+    assert!(lines[0].contains(", rows from 20"), "{}", lines[0]);
+    assert!(!lines[0].contains("7d"), "{}", lines[0]);
+
+    let output = traceview(&["query", path, "--from", "7w"]);
+    assert_eq!(stderr_code(&output), "invalid_time");
+}

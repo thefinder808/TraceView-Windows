@@ -76,7 +76,8 @@ Query options:
   --component <name>   Only this component
   --thread <id>        Only this thread
   --from <time>        Start time: YYYY-MM-DD, YYYY-MM-DDTHH:MM or
-                       YYYY-MM-DDTHH:MM:SS
+                       YYYY-MM-DDTHH:MM:SS, or a span back from now on this
+                       PC's clock, such as 7d, 12h or 30m
   --to <time>          End time. A bare date includes that whole day, and a
                        time without seconds that whole minute
   --offset <n>         Skip this many matches
@@ -379,6 +380,12 @@ enum SetupAction {
 /// An error to report: a stable code for callers to act on, and a message.
 type Failure = (&'static str, String);
 
+/// A time as typed, with a span back from now, such as `7d`, read as the
+/// time then, so output names the time used.
+fn typed_time(text: String) -> String {
+    tv_engine::time::time_ago(&text).unwrap_or(text)
+}
+
 fn parse_level(name: &str) -> Result<Level, String> {
     Level::from_name(name.as_bytes()).ok_or_else(|| format!("unknown level \"{name}\""))
 }
@@ -447,8 +454,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             "--current-only" => scope.current_only = true,
             "--with-history" => scope.with_history = true,
             "--recurse" => scope.recurse = true,
-            "--from" => query.from = Some(value(&arg)?),
-            "--to" => query.to = Some(value(&arg)?),
+            "--from" => query.from = Some(typed_time(value(&arg)?)),
+            "--to" => query.to = Some(typed_time(value(&arg)?)),
             "--exclude" => query.exclude.push(value(&arg)?),
             "--count-by" if is_query => shape.count_by = Some(parse_count_by(&value(&arg)?)?),
             "--top" if !is_query => top = parse_number("--top", &value("--top")?)?,

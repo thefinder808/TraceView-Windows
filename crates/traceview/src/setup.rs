@@ -182,7 +182,8 @@ It's on PATH as `traceview`. If that isn't found, run it by its full path: {exe}
 It counts rotated copies, such as AppEnforce.lo_, as part of their log, and lists gaps of a day or \
 more with no rows in any log, as when the PC was off. Add --symptoms for ConfigMgr signs of trouble \
 that are only logged as info. Add --recurse to include \
-subfolders, and --from and --to to cover only a time range.
+subfolders, and --from and --to to cover only a time range, such as --from 7d for the last 7 days \
+by this PC's clock.
 2. Then run `traceview query <folder or log> --format lines` with --min-level, --text, \
 --component, or --from and --to, to read only the rows that matter. Add --newest-first to see \
 the latest matches first, with --limit for how many, and --context 5 to see the 5 rows either \

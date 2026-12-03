@@ -612,6 +612,39 @@ fn parse_year_last(bytes: &[u8], day_first: bool) -> Option<Stamp> {
     )
 }
 
+/// This PC's wall-clock time now, as the logs it writes show it.
+pub fn local_now() -> Option<Stamp> {
+    let unix = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    let since_2000 = unix.checked_sub(EPOCH_DAYS as u64 * 86_400)?;
+    Zone::Local.from_utc(Stamp::from_seconds(u32::try_from(since_2000).ok()?))
+}
+
+/// The time a span back from `now` is, the span written as whole days,
+/// hours or minutes: `7d`, `12h` or `30m`.
+pub fn ago(text: &str, now: Stamp) -> Option<Stamp> {
+    let text = text.trim();
+    let (count, unit) = text.split_at(text.len().checked_sub(1)?);
+    let each: u32 = match unit {
+        "d" | "D" => 86_400,
+        "h" | "H" => 3600,
+        "m" | "M" => 60,
+        _ => return None,
+    };
+    if count.is_empty() || !count.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let back = count.parse::<u32>().ok()?.checked_mul(each)?;
+    Some(Stamp::from_seconds(now.seconds.checked_sub(back)?))
+}
+
+/// A time typed as a span back from now, such as `7d`, as this PC's
+/// wall-clock time then, written as `YYYY-MM-DDTHH:MM:SS` so it reads as
+/// any other time does. None for anything that isn't a span.
+pub fn time_ago(text: &str) -> Option<String> {
+    let then = ago(text, local_now()?)?.to_string();
+    Some(then[..19].to_string())
+}
+
 /// Reads a time typed by a person: a full timestamp, one without seconds
 /// (`YYYY-MM-DDTHH:MM`), or just `YYYY-MM-DD`.
 pub fn parse_user_time(text: &str) -> Option<Stamp> {
@@ -639,6 +672,33 @@ pub fn parse_user_time(text: &str) -> Option<Stamp> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spans_back_from_now_read_as_days_hours_or_minutes() {
+        let now = parse_user_time("2026-12-03T14:30:00").unwrap();
+        let back = |text: &str| ago(text, now).map(|stamp| stamp.to_string());
+        assert_eq!(back("7d").as_deref(), Some("2026-11-26T14:30:00.000"));
+        assert_eq!(back(" 12h ").as_deref(), Some("2026-12-03T02:30:00.000"));
+        assert_eq!(back("90M").as_deref(), Some("2026-12-03T13:00:00.000"));
+        assert_eq!(back("0d").as_deref(), Some("2026-12-03T14:30:00.000"));
+        for not_a_span in [
+            "",
+            "d",
+            "7",
+            "7w",
+            "-7d",
+            "7.5d",
+            "2026-12-01",
+            "99999999999d",
+        ] {
+            assert_eq!(back(not_a_span), None, "{not_a_span}");
+        }
+        // Before 2000 can't be written, so it's not a time.
+        assert_eq!(back("10000d"), None);
+        let then = time_ago("1h").unwrap();
+        assert_eq!(then.len(), 19);
+        assert!(parse_user_time(&then).is_some(), "{then}");
+    }
 
     #[test]
     fn iso_times_keep_their_zone() {
