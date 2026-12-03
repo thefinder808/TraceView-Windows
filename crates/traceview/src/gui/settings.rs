@@ -34,6 +34,8 @@ const MOST_SEARCHES: usize = 20;
 pub const MOST_PINNED: usize = 50;
 /// Longer searches aren't kept. It's the boxes' own limit.
 const LONGEST_SEARCH: usize = 2000;
+const MOST_NOISY_LOGS: usize = 200;
+pub const MOST_HIDDEN_PER_LOG: usize = 1000;
 const HEADER: &str = "# TraceView settings. A running TraceView loads changes saved here within a\n# second. If a line has a mistake, it says so and saves nothing until it's fixed.\n\n";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -74,6 +76,10 @@ pub struct Settings {
     pub filter_history: SearchHistory,
     /// Searches run in the find box.
     pub find_history: SearchHistory,
+    /// Kinds of row hidden as noise, by log name in lower case, such as
+    /// `wuahandler.log`. Each kind is a row's template: its message with the
+    /// numbers, codes and IDs that vary written as `<n>`, `<hex>` or `<guid>`.
+    pub noise: BTreeMap<String, Vec<String>>,
 }
 
 /// Searches run in a box, for its history list.
@@ -257,6 +263,7 @@ impl Default for Settings {
             check_for_updates: true,
             filter_history: SearchHistory::default(),
             find_history: SearchHistory::default(),
+            noise: BTreeMap::new(),
         }
     }
 }
@@ -300,6 +307,22 @@ pub struct Preset {
 
 fn bookmark_key(log: &Path) -> String {
     log.to_string_lossy().to_lowercase()
+}
+
+/// The name a log's noise list is kept under: its file name in lower case,
+/// with any rotation left out, so `WUAHandler.lo_` shares the list of
+/// `WUAHandler.log`, from any PC.
+pub fn noise_key(log: &Path) -> String {
+    noise_name(log).to_lowercase()
+}
+
+/// The log name a noise list is for, as people read it, such as
+/// `WUAHandler.log` for `WUAHandler.lo_`.
+pub fn noise_name(log: &Path) -> String {
+    let name = log
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    super::places::current_name(&name).unwrap_or(name)
 }
 
 /// Windows paths ignore case.
@@ -346,6 +369,57 @@ impl Settings {
         }
     }
 
+    /// The kinds of row hidden in any of these logs, as a merged tab hides
+    /// what each of its logs' lists names.
+    pub fn hidden_for(&self, logs: &[PathBuf]) -> Vec<String> {
+        let mut hidden: Vec<String> = logs
+            .iter()
+            .filter_map(|log| self.noise.get(&noise_key(log)))
+            .flatten()
+            .cloned()
+            .collect();
+        hidden.sort();
+        hidden.dedup();
+        hidden
+    }
+
+    /// Hides a kind of row in every log with this one's name. Returns false
+    /// if it was hidden already.
+    pub fn hide(&mut self, log: &Path, template: &str) -> Result<bool, String> {
+        if template.trim().is_empty() {
+            return Err(
+                "This row has no message, so there's nothing to tell its kind by".to_string(),
+            );
+        }
+        let key = noise_key(log);
+        if !self.noise.contains_key(&key) && self.noise.len() >= MOST_NOISY_LOGS {
+            return Err(format!(
+                "Rows are hidden in {MOST_NOISY_LOGS} kinds of log already, so show some again first"
+            ));
+        }
+        let list = self.noise.entry(key).or_default();
+        if list.iter().any(|hidden| hidden == template) {
+            return Ok(false);
+        }
+        if list.len() >= MOST_HIDDEN_PER_LOG {
+            return Err(format!(
+                "{MOST_HIDDEN_PER_LOG} kinds of row are hidden in this log already, so show some again first"
+            ));
+        }
+        list.push(template.to_string());
+        Ok(true)
+    }
+
+    /// Shows a kind of row again in logs whose list is kept under `key`.
+    pub fn unhide(&mut self, key: &str, template: &str) {
+        if let Some(list) = self.noise.get_mut(key) {
+            list.retain(|hidden| hidden != template);
+            if list.is_empty() {
+                self.noise.remove(key);
+            }
+        }
+    }
+
     fn tidy(&mut self) {
         self.recent.truncate(MOST_RECENT);
         self.presets.truncate(MOST_PRESETS);
@@ -368,6 +442,16 @@ impl Settings {
         }
         for rows in self.bookmarks.values_mut() {
             rows.truncate(MOST_BOOKMARKS_PER_LOG);
+        }
+        // A hand-edited list keeps no blanks or repeats.
+        for hidden in self.noise.values_mut() {
+            let mut seen = BTreeSet::new();
+            hidden.retain(|template| !template.trim().is_empty() && seen.insert(template.clone()));
+            hidden.truncate(MOST_HIDDEN_PER_LOG);
+        }
+        self.noise.retain(|_, hidden| !hidden.is_empty());
+        while self.noise.len() > MOST_NOISY_LOGS {
+            self.noise.pop_last();
         }
     }
 }
@@ -608,6 +692,9 @@ mod tests {
         settings.filter_history.add("component:WUAHandler");
         settings.filter_history.toggle_pin("component:WUAHandler");
         settings.find_history.add("0x80070005");
+        settings
+            .hide(Path::new(r"C:\Logs\WUAHandler.log"), "Its a \"<n>\" source")
+            .unwrap();
         let (store, _, problem) = Store::open(Some(path.clone()));
         assert_eq!(problem, None);
         store.save(&settings);
@@ -617,6 +704,57 @@ mod tests {
         assert!(text.starts_with("# TraceView settings."));
         let (_, loaded, problem) = Store::open(Some(path));
         assert_eq!((loaded, problem), (settings, None));
+    }
+
+    #[test]
+    fn noise_lists_go_by_log_name_from_any_folder_or_rotation() {
+        let mut settings = Settings::default();
+        let log = Path::new(r"\\PC01\c$\Windows\CCM\Logs\WUAHandler.log");
+        assert_eq!(settings.hide(log, "Scan started for <n> sources"), Ok(true));
+        assert_eq!(
+            settings.hide(log, "Scan started for <n> sources"),
+            Ok(false)
+        );
+        assert!(settings.hide(log, "  ").is_err());
+        assert_eq!(noise_key(log), "wuahandler.log");
+        for other in [
+            r"D:\PC02\WUAHANDLER.LOG",
+            r"D:\PC02\WUAHandler.lo_",
+            r"D:\PC02\WUAHandler-20261130-101500.log",
+        ] {
+            assert_eq!(
+                settings.hidden_for(&[PathBuf::from(other)]),
+                ["Scan started for <n> sources"],
+                "{other}"
+            );
+        }
+        assert!(settings
+            .hidden_for(&[PathBuf::from(r"D:\UpdatesDeployment.log")])
+            .is_empty());
+
+        // A merged tab hides what each of its logs' lists names.
+        let deployment = Path::new(r"D:\UpdatesDeployment.log");
+        settings.hide(deployment, "Job error <hex>").unwrap();
+        settings
+            .hide(deployment, "Scan started for <n> sources")
+            .unwrap();
+        let merged = [log.to_path_buf(), deployment.to_path_buf()];
+        assert_eq!(
+            settings.hidden_for(&merged),
+            ["Job error <hex>", "Scan started for <n> sources"]
+        );
+
+        settings.unhide("wuahandler.log", "Scan started for <n> sources");
+        assert!(
+            !settings.noise.contains_key("wuahandler.log"),
+            "an empty list goes"
+        );
+        assert_eq!(settings.hidden_for(&merged).len(), 2);
+
+        let edited =
+            parse("[noise]\n\"a.log\" = [\"x\", \"\", \"x\", \"y\"]\n\"b.log\" = []\n").unwrap();
+        assert_eq!(edited.noise.len(), 1);
+        assert_eq!(edited.noise["a.log"], ["x", "y"]);
     }
 
     #[test]

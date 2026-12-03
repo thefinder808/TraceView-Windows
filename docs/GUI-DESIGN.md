@@ -571,6 +571,18 @@ The RDP window was minimized for these frame times, so they leave out presenting
 
 **Not covered by automation:** how a notification looks, and choosing one. A test that shows a real one runs only when asked, with `cargo test -p tv-platform -- --ignored notification`.
 
+## Hiding noise
+
+For logs read all day, such as `WUAHandler.log` and `UpdatesDeployment.log`, where most rows repeat with every scan and only a few matter.
+
+- **Hide rows like this,** at the end of a row's menu and in the View menu, hides every row of the same kind: the same template, as `--count-by template` groups rows, which is the message's first line with numbers, codes, GUIDs and hex IDs left out. Hiding goes by the whole template, never by a word in it, so other rows sharing words stay.
+- **A list per log name,** kept in `traceview.toml` under `[noise]`, by the log's name in lower case, with an older copy's name, such as `WUAHandler.lo_`, read as the current log's. So rows hidden once stay hidden in that log from every PC. A merged tab hides what each of its logs' lists names.
+- **People hide what they've learned to skip, and nothing is built in.** A list of the important rows instead would hide what nobody expected, and when a patch fails, the clue is often an unexpected row. Shipping lists would mean copying Microsoft's log text into the repository, and they'd lag behind client versions.
+- **Hiding is on whenever a log has a list,** as that's the point of making one. The status bar says how many rows are hidden, and how many of those are warnings or errors, so hiding a failure is never silent. A code is one of the parts left out, so hiding a scan failure with one code hides it with every code, which the README says.
+- **View > Show hidden rows,** Ctrl+Shift+H, shows them in that tab for now, a checkmark while it's on. Hiding another kind turns it off again. **View > Hidden rows...** lists the tab's hidden kinds in the command palette, and choosing one shows it again everywhere. The list stays open while more are hidden.
+- **The filter box still works on top.** Hidden rows are left out of the filter's matches, so find, Next error, export and copying skip them too. The severity chips and histogram still count every row.
+- **New rows of a hidden kind** are hidden as live tail adds them, as the filter is.
+
 ## After 0.12.0
 
 **Updates,** for the copy `traceview setup` installs. [ARCHITECTURE.md](ARCHITECTURE.md#updates) has how they work, and [SECURITY.md](../SECURITY.md) what's checked.

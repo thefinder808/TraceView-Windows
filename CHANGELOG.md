@@ -2,6 +2,12 @@
 
 Each release's changes, newest first. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+**Viewer**
+
+- Noise lists hide the rows you always skip. Right-click a row and choose Hide rows like this, and every row of that kind goes: the same message, whatever its numbers, codes and IDs. The list is kept by log name, so it hides them in every `WUAHandler.log` you open, from any PC, older copies such as `WUAHandler.lo_` too, and in new rows as they arrive. The status bar says how many rows are hidden, and how many of those are warnings or errors. View > Show hidden rows, or Ctrl+Shift+H, shows them for now, and View > Hidden rows... shows a kind again.
+
 ## 0.17.1
 
 AI agents learn what's new with each update: the skills `traceview setup` wrote are brought up to date the first time a new version runs, with no need to run setup again. Still a beta, tested on Windows 11.

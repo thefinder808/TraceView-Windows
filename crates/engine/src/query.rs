@@ -5,10 +5,14 @@ use crate::encoding;
 use crate::file::{LogFile, MAX_ROW_BYTES};
 use crate::level::Level;
 use crate::parse;
+use crate::summary;
 use crate::time::{self, Stamp};
 use rayon::prelude::*;
 use regex::bytes::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::fmt;
 use std::io;
 use std::ops::Range;
@@ -48,6 +52,12 @@ pub struct Query {
     /// Text, patterns and `exclude` look only at each row's first line, for
     /// logs whose entries span lines, such as SCCM's WMI dumps.
     pub first_line: bool,
+    /// Row templates, as [`template_of`] makes them. When any are given, only
+    /// rows with one of them match.
+    pub templates: Vec<String>,
+    /// Templates of rows to leave out, such as the kinds of row someone hid
+    /// as noise.
+    pub hide_templates: Vec<String>,
     pub offset: usize,
     /// Rows per page. Defaults to [`DEFAULT_LIMIT`] and is capped at [`MAX_LIMIT`].
     pub limit: Option<usize>,
@@ -199,11 +209,37 @@ fn compile(source: &str, case_sensitive: bool) -> Result<Regex, QueryError> {
         .map_err(|error| QueryError::InvalidPattern(error.to_string()))
 }
 
+/// A row's template: the first line of its message, with the numbers,
+/// codes and IDs that vary replaced, as `--count-by template` groups rows.
+/// Rows of the same kind share one. `buffer` is reused between rows.
+pub fn template_of<'b>(log: &LogFile, text: &[u8], buffer: &'b mut Vec<u8>) -> Cow<'b, str> {
+    summary::normalize(log.fields(text).message, buffer);
+    encoding::display(buffer)
+}
+
+/// Reads one row's template.
+pub fn read_template(log: &LogFile, row: usize) -> io::Result<String> {
+    let (mut buffer, mut scratch, mut template) = (Vec::new(), Vec::new(), Vec::new());
+    let mut found = None;
+    log.read_rows(row..row + 1, &mut buffer, |_, raw, _| {
+        let text = log.text(raw, &mut scratch);
+        found = Some(template_of(log, text, &mut template).into_owned());
+    })?;
+    found.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "row is out of range"))
+}
+
+thread_local! {
+    /// Where a row's template is made while matching, reused between rows.
+    static TEMPLATE: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
 /// A compiled query, ready to test rows.
 pub struct Matcher {
     pattern: Option<Regex>,
     also: Vec<Regex>,
     exclude: Option<Regex>,
+    templates: HashSet<String>,
+    hide_templates: HashSet<String>,
     min_level: Option<Level>,
     level: Option<Level>,
     component: Option<Vec<u8>>,
@@ -262,6 +298,8 @@ impl Matcher {
             pattern,
             also,
             exclude,
+            templates: query.templates.iter().cloned().collect(),
+            hide_templates: query.hide_templates.iter().cloned().collect(),
             min_level: query.min_level,
             level: query.level,
             component: query
@@ -291,6 +329,20 @@ impl Matcher {
             || !self.also.is_empty()
             || self.exclude.is_some()
             || self.needs_fields()
+            || self.needs_template()
+    }
+
+    fn needs_template(&self) -> bool {
+        !self.templates.is_empty() || !self.hide_templates.is_empty()
+    }
+
+    /// Whether the row's template is one wanted, and not one left out.
+    fn passes_template(&self, log: &LogFile, text: &[u8]) -> bool {
+        TEMPLATE.with_borrow_mut(|buffer| {
+            let template = template_of(log, text, buffer);
+            (self.templates.is_empty() || self.templates.contains(template.as_ref()))
+                && !self.hide_templates.contains(template.as_ref())
+        })
     }
 
     fn needs_fields(&self) -> bool {
@@ -340,6 +392,7 @@ impl Matcher {
                 .exclude
                 .as_ref()
                 .is_some_and(|exclude| exclude.is_match(searchable))
+            && (!self.needs_template() || self.passes_template(log, text))
     }
 
     /// Tests one row, given its decoded text from [`LogFile::text`]. This is
@@ -952,6 +1005,41 @@ mod tests {
         let result = run(&log, &only_exclude, &Control::default()).unwrap();
         assert_eq!(result.total_matches, 1);
         assert_eq!(any_of(&["a".into(), "b|c".into()]), "(?:a)|(?:b|c)");
+    }
+
+    #[test]
+    fn rows_are_kept_or_left_out_by_their_template() {
+        let (_dir, log) = open(
+            "2026-01-01 10:00:00 host a[1]: Scan started for 3 sources\n2026-01-01 10:00:01 host a[1]: Scan started for 12 sources\n2026-01-01 10:00:02 host a[1]: Update 4 failed with 0x80240022\n2026-01-01 10:00:03 host a[1]: Scan started at last\n",
+        );
+        let template = read_template(&log, 1).unwrap();
+        assert_eq!(template, "Scan started for <n> sources");
+        assert_eq!(read_template(&log, 0).unwrap(), template);
+        assert!(read_template(&log, 9).is_err());
+
+        let messages = |query: &Query| -> Vec<String> {
+            let result = run(&log, query, &Control::default()).unwrap();
+            result.rows.into_iter().map(|row| row.message).collect()
+        };
+        let hidden = Query {
+            hide_templates: vec![template.clone()],
+            ..Query::default()
+        };
+        assert_eq!(
+            messages(&hidden),
+            ["Update 4 failed with 0x80240022", "Scan started at last"],
+            "only rows of that kind go, not others with the same words"
+        );
+        let only = Query {
+            templates: vec![template.clone()],
+            ..Query::default()
+        };
+        assert_eq!(messages(&only).len(), 2);
+        let with_text = Query {
+            hide_templates: vec![template],
+            ..text_query("scan")
+        };
+        assert_eq!(messages(&with_text), ["Scan started at last"]);
     }
 
     #[test]

@@ -17,7 +17,7 @@ It's one signed EXE with nothing to install, so it can be copied to a USB stick 
 - **Built for AI agents:** a command line that summarizes and searches logs in short lines or JSON, so agents read only what matters, and `traceview setup` to get Claude Code, Codex, the ChatGPT app and GitHub Copilot using it.
 - **CMTrace's habits:** severity colors, live tail, find, filter, Error Lookup on Ctrl+L, tabs, merging logs into one timeline, and the Classic theme.
 - **Reads the logs admins open:** ConfigMgr client and site server logs, Intune's, CBS, DISM and setup logs, Windows Update's `WindowsUpdate.log` and `ReportingEvents.log`, Windows Installer, WiX and Visual Studio installers, Office Click-to-Run, PowerShell transcripts, `setupapi`, IIS, Windows Firewall, Group Policy's `gpsvc.log`, `netlogon.log`, winget's and syslog, with times, levels and components in their columns. Any other format can be taught in Tools > Log formats.
-- **TraceView's own:** severity chips, the event histogram, a sidebar of nearby and Windows logs, bookmarks, filter presets, split view, a command palette and five themes. Edit > Watch for matches... tells you with a Windows notification when a new row matches, as in `exit code`, while you work in another window.
+- **TraceView's own:** severity chips, the event histogram, a sidebar of nearby and Windows logs, bookmarks, filter presets, noise lists that hide the rows you always skip, split view, a command palette and five themes. Edit > Watch for matches... tells you with a Windows notification when a new row matches, as in `exit code`, while you work in another window.
 - **Yours to change:** highlight rules, columns, fonts, keyboard shortcuts, custom log formats, theme files and named layouts. All of it is plain text that loads as it's edited.
 - **Accessible:** screen readers get every control through UI Automation, everything works from the keyboard, and Windows contrast themes are followed.
 
@@ -88,7 +88,8 @@ The start page opens recent logs and folders, and this PC's usual log folders, s
 | Ctrl+K | Command palette: every command, open tab, recent log and preset |
 | Ctrl+G | Go to a row |
 | Ctrl+D, F2, Shift+F2 | Toggle a bookmark, then step through them |
-| Right-click a row, Shift+F10 | The row's menu: copy the selected rows' messages or whole rows, or add or remove a bookmark |
+| Right-click a row, Shift+F10 | The row's menu: copy the selected rows' messages or whole rows, add or remove a bookmark, or hide rows like it |
+| Ctrl+Shift+H | Show the rows hidden as noise, or hide them again |
 | Drag or double-click in the details pane | Select message text, then Ctrl+C to copy it. Ctrl+A selects the whole message, and the wheel scrolls a long one |
 | Ctrl+B | Sidebar |
 | Ctrl+\ | Split view, with Ctrl+Shift+S to sync the panes by time. With one log open, it asks for the log to show beside it |
@@ -98,6 +99,7 @@ The start page opens recent logs and folders, and this PC's usual log folders, s
 
 Every shortcut here can be changed, and any command can be given one, in Tools > Keyboard shortcuts.
 
+- **Hiding noise:** right-click a row you always skip and choose Hide rows like this. Every row of that kind goes, meaning the same message with its numbers, codes and IDs left out, as `--count-by template` groups rows. The list is kept by log name, so it hides them in every `WUAHandler.log` you open, from any PC, its older copies such as `WUAHandler.lo_` too, and new rows as they arrive. The status bar says how many rows are hidden, and how many of those are warnings or errors. View > Show hidden rows, or Ctrl+Shift+H, shows them for now, and View > Hidden rows... lists each kind, to show one again. As a code is one of the parts left out, hiding a failure with one code hides it with any code.
 - **Logs TraceView doesn't know** can be taught to it in Tools > Log formats, with a regex whose named groups say where the time, level, component, thread, source and message are.
 - **Layouts:** View > Layout: CMTrace hides everything but the grid and details pane, and Layout: Everything shows every pane. View > Save layout as... names the panes you have open, to switch back to later.
 - **Themes:** View > Edit theme changes any color of the theme in use, with the window recoloring as you type. Editing a built-in theme makes a copy, saved as a small file in the `themes` folder. Copy a file into that folder to share a theme.
@@ -272,7 +274,7 @@ TraceView sends no telemetry and has no accounts, and your logs stay on your PC.
 
 It only writes:
 
-- its settings and themes, in `%APPDATA%\TraceView` or beside a portable copy. Settings include the last 20 searches in the Filter and Find boxes and the ones you pinned, as plain text, so a portable copy carries them to other PCs. Clear history at the end of each box's list forgets the recent ones;
+- its settings and themes, in `%APPDATA%\TraceView` or beside a portable copy. Settings include the last 20 searches in the Filter and Find boxes and the ones you pinned, as plain text, so a portable copy carries them to other PCs. Clear history at the end of each box's list forgets the recent ones. They also include each kind of row you hid as noise, as its message with numbers, codes and IDs left out, which can still name a server or a user;
 - an index cache for logs of 64 MB or more, so they open faster the next time, in `%LOCALAPPDATA%\TraceView\indexes`. It holds row positions, levels and times, never log text, and is capped at 2 GiB;
 - registry entries under `HKEY_CURRENT_USER` that let it open `.log`, `.lo_` and `.evtx` files, only if you install it or choose Tools > Use TraceView for .log files;
 - a copy of itself in `%LOCALAPPDATA%\Programs\TraceView`, a Start menu shortcut in `%APPDATA%\Microsoft\Windows\Start Menu\Programs`, and that folder on your PATH, only if you install it or set it up for AI agents, which also writes a skill file for each AI agent found, and rewrites it when an update changes it. Updates replace that copy, keeping the one before beside it, as `traceview.exe.1.old`, until a later launch once it's no longer running;
