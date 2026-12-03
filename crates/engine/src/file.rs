@@ -226,6 +226,32 @@ impl LogFile {
         formats: &[Arc<CustomFormat>],
         progress: &AtomicU64,
     ) -> io::Result<(Self, OpenStats)> {
+        Self::open_named(path, None, cache_dir, formats, progress)
+    }
+
+    /// Opens a temporary copy of a log, such as one unpacked from a zip, as
+    /// the log at `shown`: that name picks a custom format, as the log's own
+    /// name would, and the log is shown under it. Copies aren't cached.
+    pub fn open_copy(
+        copy: &Path,
+        shown: &Path,
+        formats: &[Arc<CustomFormat>],
+        progress: &AtomicU64,
+    ) -> io::Result<(Self, OpenStats)> {
+        let (mut log, stats) = Self::open_named(copy, Some(shown), None, formats, progress)?;
+        log.show_as(shown.to_path_buf());
+        Ok((log, stats))
+    }
+
+    /// Opens a log, choosing a custom format by the name of `named` if
+    /// given, or else by its own.
+    fn open_named(
+        path: &Path,
+        named: Option<&Path>,
+        cache_dir: Option<&Path>,
+        formats: &[Arc<CustomFormat>],
+        progress: &AtomicU64,
+    ) -> io::Result<(Self, OpenStats)> {
         let started = Instant::now();
         let path = std::path::absolute(path)?;
         let file = File::open(&path)?;
@@ -244,7 +270,7 @@ impl LogFile {
         // A file that shrank since its size was read is indexed as read.
         let len = whole.as_ref().map_or(len, |bytes| bytes.len() as u64);
         let source = whole.as_deref().map_or(Source::File(&file), Source::Bytes);
-        let (layout, custom, hint) = detect_layout(source, len, &path, formats)?;
+        let (layout, custom, hint) = detect_layout(source, len, named.unwrap_or(&path), formats)?;
         let context = ParseContext {
             year_hint: YearHint::from_system_time(modified),
             custom,
@@ -844,6 +870,23 @@ mod tests {
         );
         // Without any format, it's plain text, as before.
         assert_eq!(open_uncached(&path).format_name(), "Text");
+    }
+
+    #[test]
+    fn a_copy_takes_the_format_meant_for_the_log_it_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = dir.path().join("zip-1-2.log");
+        fs::write(&copy, "2026-01-31 10:22:01|ERROR|svc|disk full\n").unwrap();
+        let formats = [
+            custom("Pipes", PIPES, ""),
+            custom("Named", r"^(?P<message>.*)$", "service*.log"),
+        ];
+        // By its own name, only its contents choose.
+        assert_eq!(open_as(&copy, &formats).format_name(), "Pipes");
+        let shown = dir.path().join("Support_1.zip").join("service.log");
+        let (log, _) = LogFile::open_copy(&copy, &shown, &formats, &AtomicU64::new(0)).unwrap();
+        assert_eq!(log.format_name(), "Named");
+        assert_eq!(log.path(), shown);
     }
 
     #[test]
