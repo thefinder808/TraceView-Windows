@@ -147,6 +147,8 @@ For logs from many PCs, kept one folder or zip per PC, `summarize --machines` ta
 .\traceview.exe summarize \\server\share\Buckets\0x80070070 --machines --format lines
 ```
 
+`--rare` turns that around: problems on the fewest machines come first, to find what's unusual rather than the errors every PC logs.
+
 A summary also lists the longest gaps of a day or more with no rows, which for a folder means no rows in any log, as when a PC was off or asleep for weeks. Rows that `--exclude` leaves out still count, since any row shows the PC was on.
 
 Some ConfigMgr problems are only ever logged as info, so a summary's problem patterns, which are warnings and errors, never show them. `summarize --symptoms` also looks for a few such signs seen in real troubleshooting, such as an update assignment `already in progress state`, and says what each can mean. It's off unless asked for, as some, such as `Total actionable updates = 0`, are common in healthy logs too.
@@ -190,6 +192,8 @@ Give `--text` or `--regex` more than once, or both, to find only the rows matchi
 ```powershell
 .\traceview.exe summarize C:\Windows\CCM\Logs --exclude "ReadStringFromFile failed" --exclude "PeerDistribution" --format lines
 ```
+
+`--hide-noise` leaves out the kinds of row you hid in the window with Hide rows like this, by each log's name, so noise you hide once while reading logs also drops out of what an AI agent reads. With several logs, as in a merged tab, the lists of all of them apply, and with `--machines`, those of each machine's logs. A summary counts these rows as left out too. Asking for it before anything is hidden is an error that says how to hide something.
 
 Some ConfigMgr entries span many lines, such as the WMI dumps in `CcmNotificationAgent.log` and `SCNotify.log`, so a search can match deep inside them and flood the results. `query --first-line` matches and shows only each row's first line, with a count of the lines left out, as in `Event object details: [+14 lines]`. It's off unless asked for, as the detail is sometimes in the body, such as an exit code.
 

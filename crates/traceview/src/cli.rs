@@ -87,6 +87,9 @@ Query options:
                        lines, they're indented, and -- splits the groups
   --exclude <pattern>  Leave out rows matching this regular expression, such as
                        known noise. Give it more than once to leave out more
+  --hide-noise         Leave out the kinds of row hidden as noise in TraceView's
+                       window, with Hide rows like this, in logs of these
+                       names. With several logs, the lists of all of them apply
   --unless-followed-by <text>
                        Keep only matches with no row containing this after them
                        before the next match, such as an \"Entering CS mode\"
@@ -108,6 +111,8 @@ Summarize options:
   --from, --to         Summarize only the rows in this time range, as for query
   --exclude <pattern>  Leave out rows matching this, as for query. The summary
                        says how many rows, errors and warnings it left out
+  --hide-noise         Leave out the kinds of row hidden as noise in the window,
+                       as for query, and say how many as --exclude does
   --format <form>      json (the default), or lines: one short line per log and
                        per pattern, without examples
   --no-examples        Leave out each pattern's example row from the JSON. It
@@ -123,6 +128,9 @@ Summarize options:
                        machines with problems are listed, and problem
                        patterns are counted by how many machines have them,
                        so one on 300 PCs comes before one repeated on one
+  --rare               With --machines, list the patterns on the fewest
+                       machines first, to find what's unusual rather than what
+                       every PC logs
 
 With --format lines:
   --no-header          Leave out the lines starting with #, which say what
@@ -285,6 +293,10 @@ struct Shape {
     /// For summaries: each subfolder or zip is a machine, summarized on its
     /// own, and patterns are counted by the machines they're on.
     machines: bool,
+    /// For `--machines`: the patterns on the fewest machines first.
+    rare: bool,
+    /// Leave out the kinds of row hidden as noise in the window.
+    hide_noise: bool,
     no_examples: bool,
     header: bool,
     /// Every field when None.
@@ -301,6 +313,8 @@ impl Default for Shape {
             context: 0,
             symptoms: false,
             machines: false,
+            rare: false,
+            hide_noise: false,
             no_examples: false,
             header: true,
             fields: None,
@@ -449,6 +463,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             "--no-examples" => shape.no_examples = true,
             "--symptoms" if !is_query => shape.symptoms = true,
             "--machines" if !is_query => shape.machines = true,
+            "--rare" if !is_query => shape.rare = true,
+            "--hide-noise" => shape.hide_noise = true,
             "--newest-first" if is_query => shape.newest_first = true,
             "--context" if is_query => {
                 shape.context = parse_number(&arg, &value(&arg)?)?;
@@ -544,6 +560,9 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     }
     if is_query && shape.no_examples && shape.count_by != Some(CountBy::Template) {
         return Err("--no-examples is for summarize, or query --count-by template".to_string());
+    }
+    if shape.rare && !shape.machines {
+        return Err("--rare is for summarize --machines".to_string());
     }
     if shape.machines && scope.with_history {
         return Err(
@@ -662,44 +681,84 @@ struct SummaryOutput<'a> {
     symptoms: Option<Vec<Found>>,
 }
 
-/// The rows `--exclude` left out of a summary, so it never hides problems
-/// without saying so.
-#[derive(Clone, Copy, Debug, Default, Serialize)]
+/// The rows `--exclude` and `--hide-noise` left out of a summary, so it never
+/// hides problems without saying so.
+#[derive(Clone, Debug, Default, Serialize)]
 struct Excluded {
     rows: u64,
     errors: u64,
     warnings: u64,
+    /// What left them out: `--exclude`, `--hide-noise`, or both.
+    by: Vec<&'static str>,
 }
 
 impl Excluded {
     fn note(&self) -> String {
         format!(
-            "--exclude left out {}, with {} and {} among them",
+            "{} left out {}, with {} and {} among them",
+            self.by.join(" and "),
             counted(self.rows, "row"),
             counted(self.errors, "error"),
             counted(self.warnings, "warning")
         )
     }
+
+    /// Adds what was left out of another machine's logs.
+    fn absorb(&mut self, other: Excluded) {
+        self.rows += other.rows;
+        self.errors += other.errors;
+        self.warnings += other.warnings;
+        for by in other.by {
+            if !self.by.contains(&by) {
+                self.by.push(by);
+            }
+        }
+    }
 }
 
-/// What `--exclude` leaves out of some logs, within any time range. None when
-/// nothing is excluded.
+/// What `--exclude` and `--hide-noise` leave out of some logs, within any
+/// time range. None when nothing is left out.
 fn excluded_in(logs: &[&LogFile], range: &Query) -> Result<Option<Excluded>, QueryError> {
-    if range.exclude.is_empty() {
-        return Ok(None);
-    }
-    let matcher = Matcher::new(&Query {
-        text: Some(query::any_of(&range.exclude)),
-        regex: true,
-        case_sensitive: range.case_sensitive,
+    let in_range = || Query {
         from: range.from.clone(),
         to: range.to.clone(),
         ..Query::default()
-    })?;
+    };
+    let mut searches = Vec::new();
+    let mut by = Vec::new();
+    if !range.exclude.is_empty() {
+        searches.push(Matcher::new(&Query {
+            text: Some(query::any_of(&range.exclude)),
+            regex: true,
+            case_sensitive: range.case_sensitive,
+            ..in_range()
+        })?);
+        by.push("--exclude");
+    }
+    if !range.hide_templates.is_empty() {
+        searches.push(Matcher::new(&Query {
+            templates: range.hide_templates.clone(),
+            ..in_range()
+        })?);
+        by.push("--hide-noise");
+    }
+    if searches.is_empty() {
+        return Ok(None);
+    }
     let control = Control::default();
-    let mut excluded = Excluded::default();
+    let mut excluded = Excluded {
+        by,
+        ..Excluded::default()
+    };
     for log in logs {
-        for row in query::matching_rows(log, &matcher, &control)? {
+        // A row both leave out counts once.
+        let mut rows = Vec::new();
+        for matcher in &searches {
+            rows.extend(query::matching_rows(log, matcher, &control)?);
+        }
+        rows.sort_unstable();
+        rows.dedup();
+        for row in rows {
             excluded.rows += 1;
             match log.level(row as usize) {
                 Level::Error | Level::Critical => excluded.errors += 1,
@@ -709,6 +768,40 @@ fn excluded_in(logs: &[&LogFile], range: &Query) -> Result<Option<Excluded>, Que
         }
     }
     Ok(Some(excluded))
+}
+
+/// The noise lists saved by the window, when `--hide-noise` asks for them.
+/// Asking with none saved is an error, so it never seems to work when it
+/// can't.
+fn noise_lists(shape: &Shape) -> Result<Option<crate::gui::NoiseLists>, Failure> {
+    if !shape.hide_noise {
+        return Ok(None);
+    }
+    let lists = crate::gui::saved_noise();
+    if lists.is_empty() {
+        return Err((
+            "no_noise_lists",
+            "--hide-noise leaves out the kinds of row hidden as noise in TraceView's window, \
+             and none are hidden there yet. Open a log there, right-click a row you always \
+             skip, and choose Hide rows like this"
+                .to_string(),
+        ));
+    }
+    Ok(Some(lists))
+}
+
+/// The request, also leaving out the kinds of row the noise lists hide in
+/// any of these logs.
+fn without_noise(
+    request: &Query,
+    lists: Option<&crate::gui::NoiseLists>,
+    logs: impl Iterator<Item = PathBuf>,
+) -> Query {
+    let mut request = request.clone();
+    if let Some(lists) = lists {
+        request.hide_templates = crate::gui::noise_for(lists, &logs.collect::<Vec<_>>());
+    }
+    request
 }
 
 /// One meaning of an error code, from Windows' own message tables or CMTrace's.
@@ -2138,6 +2231,15 @@ fn run_query(
         Ok(inputs) => inputs,
         Err(failure) => return fail(failure),
     };
+    let lists = match noise_lists(shape) {
+        Ok(lists) => lists,
+        Err(failure) => return fail(failure),
+    };
+    let request = &without_noise(
+        request,
+        lists.as_ref(),
+        inputs.iter().map(|input| input.path.clone()),
+    );
     if let Some(by) = shape.count_by {
         return run_count(
             common,
@@ -2435,6 +2537,15 @@ fn run_trace(common: &Common, id: &str, request: &Query, shape: &Shape) -> ExitC
         Ok(inputs) => inputs,
         Err(failure) => return fail(failure),
     };
+    let lists = match noise_lists(shape) {
+        Ok(lists) => lists,
+        Err(failure) => return fail(failure),
+    };
+    let request = &without_noise(
+        request,
+        lists.as_ref(),
+        inputs.iter().map(|input| input.path.clone()),
+    );
     let (opened, skipped) = match open_all(&inputs, common.no_cache) {
         Ok(opened) => opened,
         Err(failure) => return fail(failure),
@@ -2711,6 +2822,15 @@ fn run_summarize(common: &Common, top: usize, range: &Query, shape: &Shape) -> E
         Ok(inputs) => inputs,
         Err(failure) => return fail(failure),
     };
+    let lists = match noise_lists(shape) {
+        Ok(lists) => lists,
+        Err(failure) => return fail(failure),
+    };
+    let range = &without_noise(
+        range,
+        lists.as_ref(),
+        inputs.iter().map(|input| input.path.clone()),
+    );
     if just_one(&inputs) {
         return summarize_one(common, &inputs[0].path, top, range, shape);
     }
@@ -3289,6 +3409,10 @@ fn log_name(file: &str) -> String {
 /// are closed before the next is read, so memory stays the same however
 /// many machines there are, and the 500-log limit is for each machine.
 fn run_machines(common: &Common, top: usize, range: &Query, shape: &Shape) -> ExitCode {
+    let lists = match noise_lists(shape) {
+        Ok(lists) => lists,
+        Err(failure) => return fail(failure),
+    };
     let mut notes = Vec::new();
     let machines = match machines_in(&common.paths, &mut notes) {
         Ok(machines) => machines,
@@ -3338,6 +3462,11 @@ fn run_machines(common: &Common, top: usize, range: &Query, shape: &Shape) -> Ex
             file: format!("{machine}\\{}", skip.file),
             ..skip
         }));
+        let range = &without_noise(
+            range,
+            lists.as_ref(),
+            opened.iter().map(|file| file.log.path().to_path_buf()),
+        );
         // Every problem pattern on the machine is counted, up to the most
         // a summary lists, not just the ones it would show. One seen once
         // here can still be on every machine.
@@ -3381,10 +3510,9 @@ fn run_machines(common: &Common, top: usize, range: &Query, shape: &Shape) -> Ex
         keep_earliest(&mut first_timestamp, summary.first_timestamp.as_ref());
         keep_latest(&mut last_timestamp, summary.last_timestamp.as_ref());
         if let Some(left_out) = summary.excluded {
-            let total = excluded.get_or_insert_with(Excluded::default);
-            total.rows += left_out.rows;
-            total.errors += left_out.errors;
-            total.warnings += left_out.warnings;
+            excluded
+                .get_or_insert_with(Excluded::default)
+                .absorb(left_out);
         }
         overviews.push(MachineOverview {
             machine: machine.clone(),
@@ -3452,9 +3580,14 @@ fn run_machines(common: &Common, top: usize, range: &Query, shape: &Shape) -> Ex
     }
 
     patterns.sort_by(|a, b| {
+        let machines = if shape.rare {
+            a.machines.cmp(&b.machines)
+        } else {
+            b.machines.cmp(&a.machines)
+        };
         b.level
             .cmp(&a.level)
-            .then(b.machines.cmp(&a.machines))
+            .then(machines)
             .then(b.count.cmp(&a.count))
             .then(a.log.cmp(&b.log))
             .then(a.template.cmp(&b.template))

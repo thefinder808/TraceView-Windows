@@ -325,6 +325,19 @@ pub fn noise_name(log: &Path) -> String {
     super::places::current_name(&name).unwrap_or(name)
 }
 
+/// The kinds of row the noise lists hide in any of these logs.
+pub fn hidden_in(noise: &BTreeMap<String, Vec<String>>, logs: &[PathBuf]) -> Vec<String> {
+    let mut hidden: Vec<String> = logs
+        .iter()
+        .filter_map(|log| noise.get(&noise_key(log)))
+        .flatten()
+        .cloned()
+        .collect();
+    hidden.sort();
+    hidden.dedup();
+    hidden
+}
+
 /// Windows paths ignore case.
 fn same_path(first: &str, second: &str) -> bool {
     first.eq_ignore_ascii_case(second) || first.to_lowercase() == second.to_lowercase()
@@ -372,15 +385,7 @@ impl Settings {
     /// The kinds of row hidden in any of these logs, as a merged tab hides
     /// what each of its logs' lists names.
     pub fn hidden_for(&self, logs: &[PathBuf]) -> Vec<String> {
-        let mut hidden: Vec<String> = logs
-            .iter()
-            .filter_map(|log| self.noise.get(&noise_key(log)))
-            .flatten()
-            .cloned()
-            .collect();
-        hidden.sort();
-        hidden.dedup();
-        hidden
+        hidden_in(&self.noise, logs)
     }
 
     /// Hides a kind of row in every log with this one's name. Returns false
