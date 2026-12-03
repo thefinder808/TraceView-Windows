@@ -14,6 +14,7 @@ Each release's changes, newest first. Versions follow [Semantic Versioning](http
 - `--from` and `--to` take a span back from now, such as `--from 7d`, `12h` or `30m`, read as this PC's time then, and output names that time. It counts back from this PC's clock, so for logs collected days ago, give a date.
 - `--hide-noise` leaves out the kinds of row hidden in the window, by each log's name, for `query`, `trace` and `summarize`, including `--machines`, so noise hidden once also drops out of what an AI agent reads. A summary counts those rows with what `--exclude` left out, and the JSON's `excluded` now says which option left them out, in `by`.
 - `summarize --machines --rare` lists the problems on the fewest machines first, to find what's unusual rather than the errors every PC logs.
+- `--help` and the README say that times in summaries are each log's own local time, with no offset from UTC, unlike query rows, so with `--machines`, PCs in different time zones don't line up.
 
 **AI agents**
 
