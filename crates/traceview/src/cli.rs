@@ -42,8 +42,9 @@ Usage:
 A folder means the logs directly in it: .log, .lo_ and .txt files, the newest
 500 at most. A .zip, given or in a folder read, is read like a folder with all
 its subfolders, such as the client logs ConfigMgr collects as Support_<id>.zip.
-Each log in it is unpacked to a temporary file, read, and deleted at once,
-up to 1 GiB, and only stored or deflated, unencrypted ones.
+Each log in it is unpacked to a temporary file, read, and deleted at once:
+only stored or deflated, unencrypted ones, up to 1 GiB each and 4 GiB in all,
+or in each machine with --machines.
 Given several logs, query merges them into one timeline by time,
 and summarize lists the logs with problems and the worst problems across them.
 A summary counts a log's rotated copies, such as AppEnforce.lo_ and

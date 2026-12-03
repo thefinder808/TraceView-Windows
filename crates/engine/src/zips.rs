@@ -4,8 +4,9 @@
 //!
 //! A zip is untrusted input, read with the `zip` crate. Only stored and
 //! deflated files are unpacked, and only up to a limit counted as they're
-//! unpacked, so a small zip can't unpack to fill a disk. A name in a zip is
-//! only ever shown, never used as a path on disk.
+//! unpacked, so a small zip can't unpack to fill a disk. The command line
+//! also limits what all the logs it reads unpack to. A name in a zip is only
+//! ever shown, never used as a path on disk.
 
 use crate::time::Stamp;
 use std::io::{self, Read, Seek, Write};
@@ -93,15 +94,16 @@ impl<R: Read + Seek> Zip<R> {
     }
 
     /// Unpacks a file into `out`, up to `limit` bytes, and returns its size.
-    /// A file that's larger, or whose checksum doesn't match, is an error.
+    /// A file that's larger is a `FileTooLarge` error, and one whose checksum
+    /// doesn't match is an error too.
     pub fn unpack(&mut self, index: usize, out: &mut impl Write, limit: u64) -> io::Result<u64> {
         let file = self.archive.by_index(index).map_err(io::Error::other)?;
         let written = io::copy(&mut file.take(limit.saturating_add(1)), out)?;
         if written > limit {
-            return Err(io::Error::other(format!(
-                "it unpacks to more than {}",
-                size_text(limit)
-            )));
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                format!("it unpacks to more than {}", size_text(limit)),
+            ));
         }
         Ok(written)
     }
@@ -128,7 +130,8 @@ fn shown_name(path: &Path) -> String {
     parts.join("\\")
 }
 
-fn size_text(bytes: u64) -> String {
+/// A size as it's shown in messages, as in `1 GiB` or `300 MiB`.
+pub fn size_text(bytes: u64) -> String {
     const GIB: u64 = 1 << 30;
     const MIB: u64 = 1 << 20;
     if bytes >= GIB && bytes.is_multiple_of(GIB) {
@@ -242,6 +245,7 @@ mod tests {
         let mut zip = opened(zip_of(&[("big.log", &text, CompressionMethod::Deflated)]));
         let error = unpacked(&mut zip, 0, 1000).unwrap_err();
         assert_eq!(error.to_string(), "it unpacks to more than 1000 bytes");
+        assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
         assert_eq!(size_text(MAX_UNPACKED), "1 GiB");
         assert_eq!(unpacked(&mut zip, 0, 10_000).unwrap().len(), 10_000);
     }

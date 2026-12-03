@@ -3,6 +3,9 @@
 //! subfolders: its `.log`, `.lo_` and `.txt` files. Each one read is unpacked
 //! to a temporary file, as an event log is, opened, and deleted at once, so
 //! Windows removes it when it's closed. Nothing is written beside the zip.
+//! A command keeps every log it reads open until it's done, so what they
+//! unpack to is limited in all, not just for each, or zips made to unpack
+//! to many large logs could fill the disk while it runs.
 
 use crate::gui::places::{self, LogEntry};
 use std::collections::HashMap;
@@ -19,6 +22,9 @@ use tv_engine::{CustomFormat, LogFile, OpenStats};
 const SINCE_2000: i64 = 946_684_800;
 /// Logs in one zip whose problems are noted one by one.
 const MOST_NOTED: usize = 5;
+/// The most the logs opened from zips by one command unpack to in all, or
+/// by each machine with `summarize --machines`: four of the largest logs.
+const MOST_UNPACKED: u64 = 4 * zips::MAX_UNPACKED;
 
 /// Whether a path names a zip.
 pub fn is_zip(path: &Path) -> bool {
@@ -104,9 +110,23 @@ fn system_time(local: tv_engine::time::Stamp) -> SystemTime {
 }
 
 /// The zips being read, each opened once however many of its logs are read.
-#[derive(Default)]
 pub struct Archives {
     open: HashMap<PathBuf, Zip<BufReader<File>>>,
+    /// What the logs opened so far unpacked to, as their copies are kept
+    /// until the logs are closed.
+    unpacked: u64,
+    /// The most they may unpack to in all.
+    limit: u64,
+}
+
+impl Default for Archives {
+    fn default() -> Self {
+        Self {
+            open: HashMap::new(),
+            unpacked: 0,
+            limit: MOST_UNPACKED,
+        }
+    }
 }
 
 /// A temporary copy, deleted when dropped. Deleting it while its log is
@@ -129,6 +149,15 @@ impl Archives {
         shown: &Path,
         formats: &[Arc<CustomFormat>],
     ) -> Result<(LogFile, OpenStats), String> {
+        let full = format!(
+            "the logs unpacked from zips would pass {}, the most read at once",
+            zips::size_text(self.limit)
+        );
+        let room = self.limit.saturating_sub(self.unpacked);
+        if room == 0 {
+            return Err(full);
+        }
+        let most = room.min(zips::MAX_UNPACKED);
         let archive = match self.open.entry(zip.to_path_buf()) {
             std::collections::hash_map::Entry::Occupied(open) => open.into_mut(),
             std::collections::hash_map::Entry::Vacant(vacant) => {
@@ -140,9 +169,13 @@ impl Archives {
             .map_err(|error| format!("couldn't make its copy: {error}"))?;
         let copy = Copy(path);
         let mut out = BufWriter::new(file);
-        archive
-            .unpack(log, &mut out, zips::MAX_UNPACKED)
-            .map_err(|error| error.to_string())?;
+        let size = archive.unpack(log, &mut out, most).map_err(|error| {
+            if error.kind() == io::ErrorKind::FileTooLarge && most < zips::MAX_UNPACKED {
+                full
+            } else {
+                error.to_string()
+            }
+        })?;
         let file = out
             .into_inner()
             .map_err(|error| format!("couldn't write its copy: {}", error.error()))?;
@@ -155,6 +188,7 @@ impl Archives {
         let (mut opened, stats) = LogFile::open_with(&copy.0, None, formats, &AtomicU64::new(0))
             .map_err(|error| format!("couldn't open its copy: {error}"))?;
         drop(copy);
+        self.unpacked += size;
         opened.show_as(shown.to_path_buf());
         Ok((opened, stats))
     }
@@ -228,16 +262,6 @@ mod tests {
         let logs = logs_in(&zip, &mut Vec::new()).unwrap();
         let mut archives = Archives::default();
         let shown = &logs[0].entry.path;
-        let copies = || {
-            fs::read_dir(std::env::temp_dir().join("TraceView"))
-                .map(|entries| {
-                    entries
-                        .filter_map(Result::ok)
-                        .filter(|entry| entry.file_name().to_string_lossy().starts_with("zip-"))
-                        .count()
-                })
-                .unwrap_or(0)
-        };
         let before = copies();
         let (log, _) = archives
             .open_log(&zip, logs[0].index, logs[0].entry.modified, shown, &[])
@@ -245,6 +269,57 @@ mod tests {
         assert_eq!(log.path(), shown);
         assert_eq!(log.rows(), 2);
         drop(log);
+        assert_eq!(copies(), before);
+    }
+
+    /// The temporary copies of logs in zips there are now.
+    fn copies() -> usize {
+        fs::read_dir(std::env::temp_dir().join("TraceView"))
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .filter(|entry| entry.file_name().to_string_lossy().starts_with("zip-"))
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn logs_open_from_zips_unpack_to_no_more_than_the_limit_in_all() {
+        let _held = crate::events::COPIES.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        // Of 6, 7 and 2 bytes.
+        let zip = write_zip(
+            dir.path(),
+            "logs.zip",
+            &[
+                ("a.log", "first\n"),
+                ("b.log", "second\n"),
+                ("c.log", "3\n"),
+            ],
+        );
+        let logs = logs_in(&zip, &mut Vec::new()).unwrap();
+        let log = |name: &str| logs.iter().find(|log| log.name == name).unwrap();
+        let mut archives = Archives {
+            limit: 8,
+            ..Archives::default()
+        };
+        let mut open = |log: &ZipLog| {
+            archives.open_log(&zip, log.index, log.entry.modified, &log.entry.path, &[])
+        };
+        let full = "the logs unpacked from zips would pass 8 bytes, the most read at once";
+        let before = copies();
+        let first = open(log("a.log")).unwrap();
+        let with_first = copies();
+        // 2 bytes are left, too few for this log but enough for the next,
+        // and the copy it was unpacked to is gone.
+        assert_eq!(open(log("b.log")).err().as_deref(), Some(full));
+        assert_eq!(copies(), with_first);
+        let third = open(log("c.log")).unwrap();
+        assert_eq!(third.0.rows(), 1);
+        // None are left.
+        assert_eq!(open(log("c.log")).err().as_deref(), Some(full));
+        drop((first, third));
         assert_eq!(copies(), before);
     }
 

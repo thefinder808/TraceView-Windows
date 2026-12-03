@@ -10,7 +10,7 @@ Each release's changes, newest first. Versions follow [Semantic Versioning](http
 
 **Command line**
 
-- `query`, `summarize` and `trace` read zips of logs, such as the client logs ConfigMgr collects as `Support_<id>.zip`. A zip, named or in a folder being read, is read like a folder with all its subfolders, and each log is labeled with its path in the zip, as in `PC1\Support_1.zip\CCM\Logs\UpdatesHandler.log`. There's no need to unzip it first. Only stored or deflated logs that aren't encrypted are read, up to 1 GiB each.
+- `query`, `summarize` and `trace` read zips of logs, such as the client logs ConfigMgr collects as `Support_<id>.zip`. A zip, named or in a folder being read, is read like a folder with all its subfolders, and each log is labeled with its path in the zip, as in `PC1\Support_1.zip\CCM\Logs\UpdatesHandler.log`. There's no need to unzip it first. Only stored or deflated logs that aren't encrypted are read, up to 1 GiB each and 4 GiB in all, or in each machine with `--machines`, so a zip made to unpack to many large logs can't fill the disk.
 - `summarize --machines` summarizes logs from many PCs, one subfolder or zip per PC. Each PC is summarized on its own, with up to 500 logs, then the PCs with problems are listed and each problem pattern is counted by how many PCs have it, with the first few named, so a problem on 300 PCs comes before one repeated on one. It reads up to 1,000 PCs, one at a time. `--symptoms` counts signs of trouble by PC too.
 - Summaries and `--count-by template` treat a short hex value, such as the thread ID in `tid(4cc8)`, as one value. Before, only hex values of 8 characters or more were, so the same message made a pattern of its own for each thread ID, which kept it apart from machine to machine.
 
