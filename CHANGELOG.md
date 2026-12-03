@@ -19,6 +19,10 @@ Each release's changes, newest first. Versions follow [Semantic Versioning](http
 
 - The skill mentions `--rare` and `--hide-noise`. Copies set up for agents update it themselves.
 
+**Error Lookup**
+
+- ConfigMgr's 0x87D00631, a scan for updates waiting to be tried again, and 0x87D00715, an update job with no updates in it, are explained in TraceView's own words on PCs without CMTrace.
+
 ## 0.17.1
 
 AI agents learn what's new with each update: the skills `traceview setup` wrote are brought up to date the first time a new version runs, with no need to run setup again. Still a beta, tested on Windows 11.
