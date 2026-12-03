@@ -50,7 +50,7 @@ Tools > Uninstall TraceView..., or `traceview setup --remove`, takes it all back
 
 ## Updates
 
-The copy that installing, or setting up for AI agents, puts in `%LOCALAPPDATA%\Programs\TraceView` keeps itself up to date. Once a day, and when you choose Help > Check for updates, the viewer looks for a newer release on GitHub and installs it in the background. The new version starts the next time you open TraceView, and Help > What's new shows what changed.
+The copy that installing, or setting up for AI agents, puts in `%LOCALAPPDATA%\Programs\TraceView` keeps itself up to date. Once a day, and when you choose Help > Check for updates, the viewer looks for a newer release on GitHub and installs it in the background. The new version starts the next time you open TraceView, and Help > What's new shows what changed. The first time it runs, from the viewer or the command line, it also brings up to date the skills that setting up for AI agents wrote, so agents learn what it can do once they restart.
 
 A download is used only once it matches the release's `SHA256SUMS.txt`, Windows trusts its signature, it's signed by the same publisher as the copy that's running, and the version inside it is the one listed. Only a newer version is ever installed. The command line never checks, so a command an AI agent is running is never interrupted.
 
@@ -244,7 +244,7 @@ It says what it will change and asks first. For your Windows account only, and w
 - adds that folder to your PATH, so `traceview` works in new terminals;
 - adds a skill for each of Claude Code, Codex, the ChatGPT app and GitHub Copilot that's installed. A skill tells the agent when and how to use TraceView, and the agent only reads it in full when a task is about logs.
 
-Then restart your agent apps and terminals, unzip a PC's logs, and ask about them. To update TraceView, run setup again from the newer EXE. `traceview setup --remove`, or Tools > Uninstall TraceView..., undoes it all.
+Then restart your agent apps and terminals, unzip a PC's logs, and ask about them. When TraceView [updates](#updates), the new version rewrites its skills the first time it runs, so they describe its new features. It leaves alone a skill that someone else wrote, or that you took its `written-by: traceview setup` line out of to keep your own changes. A copy kept anywhere else can be set up again from the newer EXE. `traceview setup --remove`, or Tools > Uninstall TraceView..., undoes it all.
 
 For any other agent, `traceview setup --print` or Tools > Copy instructions for AI agents gives the instructions to paste into its instructions file, such as `AGENTS.md`. Setup never edits those files itself.
 
@@ -275,7 +275,7 @@ It only writes:
 - its settings and themes, in `%APPDATA%\TraceView` or beside a portable copy. Settings include the last 20 searches in the Filter and Find boxes and the ones you pinned, as plain text, so a portable copy carries them to other PCs. Clear history at the end of each box's list forgets the recent ones;
 - an index cache for logs of 64 MB or more, so they open faster the next time, in `%LOCALAPPDATA%\TraceView\indexes`. It holds row positions, levels and times, never log text, and is capped at 2 GiB;
 - registry entries under `HKEY_CURRENT_USER` that let it open `.log`, `.lo_` and `.evtx` files, only if you install it or choose Tools > Use TraceView for .log files;
-- a copy of itself in `%LOCALAPPDATA%\Programs\TraceView`, a Start menu shortcut in `%APPDATA%\Microsoft\Windows\Start Menu\Programs`, and that folder on your PATH, only if you install it or set it up for AI agents, which also writes a skill file for each AI agent found. Updates replace that copy, keeping the one before beside it, as `traceview.exe.1.old`, until a later launch once it's no longer running;
+- a copy of itself in `%LOCALAPPDATA%\Programs\TraceView`, a Start menu shortcut in `%APPDATA%\Microsoft\Windows\Start Menu\Programs`, and that folder on your PATH, only if you install it or set it up for AI agents, which also writes a skill file for each AI agent found, and rewrites it when an update changes it. Updates replace that copy, keeping the one before beside it, as `traceview.exe.1.old`, until a later launch once it's no longer running;
 - `%LOCALAPPDATA%\TraceView\update-checked`, an empty file whose time says when it last checked for updates;
 - nothing for watching a log, but Windows keeps the notifications it shows, with the matching row's text, in its notification history until they're cleared;
 - a temporary text copy of each event log it reads, in `%TEMP%\TraceView`. The viewer deletes it when its tab closes. The command line deletes it as soon as it's open, which Windows finishes when the command ends. One left by a crash is cleared a day later.

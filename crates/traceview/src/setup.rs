@@ -9,7 +9,10 @@
 //! same file serves each.
 //!
 //! Nothing here runs unless asked, by `traceview setup` or the Tools menu, and
-//! both say what will change first. No administrator rights are needed.
+//! both say what will change first. No administrator rights are needed. The
+//! one exception keeps what setup did current: each time the installed copy
+//! runs, as after an update, it rewrites the skills setup wrote if their text
+//! has changed, so they describe what this version can do.
 //! Removing takes back both: a skill TraceView didn't write is left alone, as
 //! is anything else in the folders, and a Start menu shortcut is deleted only
 //! if it opens the installed copy.
@@ -460,11 +463,44 @@ fn copy_exe(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Keeps the skills setup wrote up to date when the installed copy runs, as
+/// after an update, so agents learn what this version can do. A skill is
+/// rewritten only if it has TraceView's mark and its text differs: none is
+/// added, and one someone else wrote is left alone. A skill that can't be
+/// written is tried again the next time.
+pub fn refresh_skills() {
+    let (Ok(places), Ok(running)) = (Places::current(), std::env::current_exe()) else {
+        return;
+    };
+    if places.is_installed_copy(&running) {
+        refresh_skills_in(&places);
+    }
+}
+
+fn refresh_skills_in(places: &Places) {
+    let text = skill(&places.installed_exe());
+    for (_, file) in places.skill_files() {
+        let stale =
+            fs::read_to_string(&file).is_ok_and(|found| found != text && found.contains(MARK));
+        if stale {
+            let _ = write_skill(&file, &text);
+        }
+    }
+}
+
+/// Writes beside the skill, then renames it into place, so an agent reading
+/// it, or another TraceView writing it at the same time, never sees half a
+/// file.
 fn write_skill(file: &Path, text: &str) -> io::Result<()> {
     if let Some(folder) = file.parent() {
         fs::create_dir_all(folder)?;
     }
-    fs::write(file, text)
+    let fresh = file.with_extension(format!("md.{}.new", std::process::id()));
+    let written = fs::write(&fresh, text).and_then(|()| fs::rename(&fresh, file));
+    if written.is_err() {
+        let _ = fs::remove_file(&fresh);
+    }
+    written
 }
 
 /// What removing would take back.
@@ -769,6 +805,27 @@ mod tests {
             b"a newer program"
         );
         assert!(fs::read_to_string(&skill).unwrap().starts_with("---"));
+    }
+
+    #[test]
+    fn refreshing_rewrites_only_skills_setup_wrote() {
+        let Fixture { places, exe, _dir } = fixture("refresh", &[".claude", ".codex", ".copilot"]);
+        plan(&places, &exe, Purpose::Agents).apply(&places).unwrap();
+        let [older, theirs, removed] = [0, 1, 2].map(|agent| skill_at(&places, agent));
+        let current = fs::read_to_string(&older).unwrap();
+        fs::write(&older, format!("an older version's text\n{MARK}\n")).unwrap();
+        fs::write(&theirs, "---\nname: traceview\ndescription: Mine\n---\n").unwrap();
+        fs::remove_file(&removed).unwrap();
+
+        refresh_skills_in(&places);
+        assert_eq!(fs::read_to_string(&older).unwrap(), current);
+        assert!(fs::read_to_string(&theirs).unwrap().contains("Mine"));
+        assert!(!removed.exists(), "a skill is never added");
+        let beside: Vec<_> = fs::read_dir(older.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(beside, ["SKILL.md"], "nothing is left beside it");
     }
 
     #[test]
