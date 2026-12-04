@@ -61,6 +61,10 @@ Choosing logs:
   --recurse            Read the logs in subfolders too
   --current-only       Skip rotated copies when reading a folder
   --with-history       Add each named log's rotated copies from beside it
+  --logs <list>        Read only these logs from the folders and zips given,
+                       with their rotated copies: names, such as
+                       WUAHandler,AppEnforce, or sets: updates, apps, intune,
+                       client or osd. Logs named directly are always read
 
 Query options:
   --text <text>        Find this text, ignoring case
@@ -357,6 +361,9 @@ impl Shape {
 struct Common {
     paths: Vec<PathBuf>,
     scope: Scope,
+    /// With `--logs`, the only logs read from folders and zips, by name in
+    /// lower case without `.log`.
+    logs: Option<Vec<String>>,
     no_cache: bool,
     pretty: bool,
 }
@@ -389,6 +396,89 @@ enum SetupAction {
 
 /// An error to report: a stable code for callers to act on, and a message.
 type Failure = (&'static str, String);
+
+/// Logs that go together for a kind of problem, for `--logs`.
+const LOG_SETS: [(&str, &[&str]); 5] = [
+    (
+        "updates",
+        &[
+            "WUAHandler",
+            "UpdatesDeployment",
+            "UpdatesHandler",
+            "UpdatesStore",
+            "ScanAgent",
+            "ServiceWindowManager",
+            "RebootCoordinator",
+            "WindowsUpdate",
+            "ReportingEvents",
+        ],
+    ),
+    (
+        "apps",
+        &[
+            "AppDiscovery",
+            "AppEnforce",
+            "AppIntentEval",
+            "CAS",
+            "ContentTransferManager",
+            "DataTransferService",
+        ],
+    ),
+    (
+        "intune",
+        &["IntuneManagementExtension", "AgentExecutor", "AppWorkload"],
+    ),
+    (
+        "client",
+        &[
+            "ClientIDManagerStartup",
+            "LocationServices",
+            "ClientLocation",
+            "CcmExec",
+            "CcmMessaging",
+        ],
+    ),
+    ("osd", &["smsts"]),
+];
+
+/// The logs `--logs` names: log names, such as `WUAHandler`, and sets, such
+/// as `updates`, separated by commas. Names are kept in lower case, without
+/// `.log`.
+fn parse_log_names(text: &str) -> Result<Vec<String>, String> {
+    let mut names = Vec::new();
+    for item in text
+        .split(',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+    {
+        match LOG_SETS
+            .iter()
+            .find(|(set, _)| set.eq_ignore_ascii_case(item))
+        {
+            Some((_, logs)) => names.extend(logs.iter().map(|log| log.to_lowercase())),
+            None => names.push(log_kind(item)),
+        }
+    }
+    names.sort();
+    names.dedup();
+    if names.is_empty() {
+        return Err(
+            "--logs needs log names, such as WUAHandler, or a set, such as updates".to_string(),
+        );
+    }
+    Ok(names)
+}
+
+/// A log's name in lower case without its extension, with a rotated copy
+/// named as its log: `wuahandler` for `WUAHandler-20261130-101500.log`.
+fn log_kind(file_name: &str) -> String {
+    let current = places::current_name(file_name).unwrap_or_else(|| file_name.to_string());
+    let stem = Path::new(&current).file_stem().map_or_else(
+        || current.clone(),
+        |stem| stem.to_string_lossy().into_owned(),
+    );
+    stem.to_lowercase()
+}
 
 /// A time as typed, with a span back from now, such as `7d`, read as the
 /// time then, so output names the time used.
@@ -451,6 +541,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let mut shape = Shape::default();
     let mut scope = Scope::default();
     let mut unless_followed_by = None;
+    let mut logs = None;
     // A trace takes a query's options, with its ID as the text to find.
     let is_trace = command == "trace";
     let is_query = command == "query" || is_trace;
@@ -464,6 +555,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             "--current-only" => scope.current_only = true,
             "--with-history" => scope.with_history = true,
             "--recurse" => scope.recurse = true,
+            "--logs" => logs = Some(parse_log_names(&value(&arg)?)?),
             "--from" => query.from = Some(typed_time(value(&arg)?)),
             "--to" => query.to = Some(typed_time(value(&arg)?)),
             "--exclude" => query.exclude.push(value(&arg)?),
@@ -595,6 +687,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let common = Common {
         paths,
         scope,
+        logs,
         no_cache,
         pretty,
     };
@@ -1198,7 +1291,11 @@ fn subfolders(folder: &Path) -> Vec<PathBuf> {
 
 /// The logs in a folder and every folder below it, and in the zips there,
 /// newest first.
-fn logs_under(folder: &Path, notes: &mut Vec<String>) -> io::Result<Vec<Listed>> {
+fn logs_under(
+    folder: &Path,
+    keep: &dyn Fn(&Path) -> bool,
+    notes: &mut Vec<String>,
+) -> io::Result<Vec<Listed>> {
     let mut found = Vec::new();
     let mut waiting = std::collections::VecDeque::from([folder.to_path_buf()]);
     let mut read = 0;
@@ -1213,9 +1310,9 @@ fn logs_under(folder: &Path, notes: &mut Vec<String>) -> io::Result<Vec<Listed>>
         read += 1;
         // The folder given must be readable. A subfolder that isn't is passed by.
         let logs = if next == folder {
-            places::logs_in(&next)?
+            places::logs_in_where(&next, keep)?
         } else {
-            places::logs_in(&next).unwrap_or_default()
+            places::logs_in_where(&next, keep).unwrap_or_default()
         };
         for log in logs {
             let under = log.path.strip_prefix(folder).map_or_else(
@@ -1252,9 +1349,17 @@ fn history_of(path: &Path) -> Vec<PathBuf> {
 
 /// The logs a command reads: files as given, and the logs in each folder,
 /// each once. Rotated copies are left out or added as the scope says.
-fn expand(paths: &[PathBuf], scope: Scope, notes: &mut Vec<String>) -> Result<Vec<Input>, Failure> {
+fn expand(
+    paths: &[PathBuf],
+    scope: Scope,
+    names: Option<&[String]>,
+    notes: &mut Vec<String>,
+) -> Result<Vec<Input>, Failure> {
     let mut inputs = Vec::new();
     let mut seen = HashSet::new();
+    let named = |path: &Path| {
+        names.is_none_or(|names| names.binary_search(&log_kind(&file_name_of(path))).is_ok())
+    };
     for path in paths {
         let is_zip = crate::zipped::is_zip(path) && !path.is_dir();
         let found: Vec<Input> = if path.is_dir() || is_zip {
@@ -1268,7 +1373,7 @@ fn expand(paths: &[PathBuf], scope: Scope, notes: &mut Vec<String>) -> Result<Ve
                     .map(|log| Listed::zipped(log, path, base))
                     .collect()
             } else if scope.recurse {
-                logs_under(path, notes).map_err(|error| io_failure(path, &error))?
+                logs_under(path, &named, notes).map_err(|error| io_failure(path, &error))?
             } else {
                 let skipped = subfolders(path);
                 if !skipped.is_empty() {
@@ -1286,7 +1391,8 @@ fn expand(paths: &[PathBuf], scope: Scope, notes: &mut Vec<String>) -> Result<Ve
                         names.join(", ")
                     ));
                 }
-                let logs = places::logs_in(path).map_err(|error| io_failure(path, &error))?;
+                let logs =
+                    places::logs_in_where(path, named).map_err(|error| io_failure(path, &error))?;
                 // A listing stops at its limit, so reaching it means there may be more.
                 more_than_read = logs.len() >= places::MOST_LOGS_PER_FOLDER;
                 let mut logs: Vec<Listed> = logs
@@ -1303,6 +1409,11 @@ fn expand(paths: &[PathBuf], scope: Scope, notes: &mut Vec<String>) -> Result<Ve
             more_than_read |= logs.len() > MOST_LOGS;
             if scope.current_only {
                 logs.retain(|log| !is_rotated_copy(&log.entry.path));
+            }
+            // Before the newest are kept, so the logs asked for are never
+            // crowded out by others.
+            if names.is_some() {
+                logs.retain(|log| named(&log.entry.path));
             }
             if more_than_read {
                 notes.push(format!(
@@ -1344,10 +1455,15 @@ fn expand(paths: &[PathBuf], scope: Scope, notes: &mut Vec<String>) -> Result<Ve
         }
     }
     if inputs.is_empty() {
-        return Err((
-            "no_logs",
-            "found no .log, .lo_ or .txt files in the folders or zips given".to_string(),
-        ));
+        let message = match names {
+            Some(names) => format!(
+                "found none of the logs --logs names ({}) in the folders or zips given. Its sets are {}",
+                names.join(", "),
+                LOG_SETS.map(|(set, _)| set).join(", ")
+            ),
+            None => "found no .log, .lo_ or .txt files in the folders or zips given".to_string(),
+        };
+        return Err(("no_logs", message));
     }
     if inputs.len() > MOST_LOGS {
         return Err((
@@ -2276,7 +2392,12 @@ fn run_query(
     unless_followed_by: Option<&str>,
 ) -> ExitCode {
     let mut notes = Vec::new();
-    let inputs = match expand(&common.paths, common.scope, &mut notes) {
+    let inputs = match expand(
+        &common.paths,
+        common.scope,
+        common.logs.as_deref(),
+        &mut notes,
+    ) {
         Ok(inputs) => inputs,
         Err(failure) => return fail(failure),
     };
@@ -2595,7 +2716,12 @@ fn trace(
 
 fn run_trace(common: &Common, id: &str, request: &Query, shape: &Shape) -> ExitCode {
     let mut notes = Vec::new();
-    let inputs = match expand(&common.paths, common.scope, &mut notes) {
+    let inputs = match expand(
+        &common.paths,
+        common.scope,
+        common.logs.as_deref(),
+        &mut notes,
+    ) {
         Ok(inputs) => inputs,
         Err(failure) => return fail(failure),
     };
@@ -2976,7 +3102,12 @@ fn run_summarize(common: &Common, top: usize, range: &Query, shape: &Shape) -> E
         return run_machines(common, top, range, shape);
     }
     let mut notes = Vec::new();
-    let inputs = match expand(&common.paths, common.scope, &mut notes) {
+    let inputs = match expand(
+        &common.paths,
+        common.scope,
+        common.logs.as_deref(),
+        &mut notes,
+    ) {
         Ok(inputs) => inputs,
         Err(failure) => return fail(failure),
     };
@@ -3522,15 +3653,16 @@ fn one_per_name(
 fn machine_inputs(
     paths: &[PathBuf],
     scope: Scope,
+    names: Option<&[String]>,
     notes: &mut Vec<String>,
 ) -> Result<Vec<Input>, Failure> {
     if let [path] = paths {
-        return expand(std::slice::from_ref(path), scope, notes);
+        return expand(std::slice::from_ref(path), scope, names, notes);
     }
     let mut inputs = Vec::new();
     let mut failures = Vec::new();
     for path in paths {
-        match expand(std::slice::from_ref(path), scope, notes) {
+        match expand(std::slice::from_ref(path), scope, names, notes) {
             Ok(found) => inputs.extend(found),
             Err(failure) => failures.push((path, failure)),
         }
@@ -3542,8 +3674,12 @@ fn machine_inputs(
             |(_, failure)| failure,
         ));
     }
-    for (path, (_, message)) in failures {
-        notes.push(format!("Couldn't read {}: {message}", path.display()));
+    for (path, (code, message)) in failures {
+        // A folder with none of the logs asked for, beside one with some,
+        // isn't a problem.
+        if code != "no_logs" {
+            notes.push(format!("Couldn't read {}: {message}", path.display()));
+        }
     }
     if inputs.len() > MOST_LOGS {
         notes.push(format!(
@@ -3598,7 +3734,7 @@ fn run_machines(common: &Common, top: usize, range: &Query, shape: &Shape) -> Ex
     let mut not_counted = false;
     for (machine, paths) in &machines {
         let mut found_notes = Vec::new();
-        let opened = machine_inputs(paths, scope, &mut found_notes)
+        let opened = machine_inputs(paths, scope, common.logs.as_deref(), &mut found_notes)
             .and_then(|inputs| open_all(&inputs, common.no_cache));
         notes.extend(
             found_notes

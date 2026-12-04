@@ -135,6 +135,22 @@ Both take several logs, or a folder, which means the logs directly in it, or in 
 
 A time can also be a span back from now, as `--from 7d`, `12h` or `30m`, which is read as this PC's time then, and output names that time. It counts back from this PC's clock, not from when logs were collected, so for logs gathered days ago, give a date. The filter box takes it too, as `from:7d`.
 
+`--logs` reads only the logs that matter for a question from the folders and zips given, with their rotated copies, so a summary or an AI agent doesn't wade through the rest. Give log names, such as `--logs WUAHandler,UpdatesDeployment`, or a set:
+
+| Set | Logs |
+|---|---|
+| `updates` | WUAHandler, UpdatesDeployment, UpdatesHandler, UpdatesStore, ScanAgent, ServiceWindowManager, RebootCoordinator, WindowsUpdate, ReportingEvents |
+| `apps` | AppDiscovery, AppEnforce, AppIntentEval, CAS, ContentTransferManager, DataTransferService |
+| `intune` | IntuneManagementExtension, AgentExecutor, AppWorkload |
+| `client` | ClientIDManagerStartup, LocationServices, ClientLocation, CcmExec, CcmMessaging |
+| `osd` | smsts |
+
+Names and sets can be mixed, as in `--logs updates,PolicyAgent`. A log named directly is always read. With `--machines`, a machine with none of them is skipped, and says so:
+
+```powershell
+.\traceview.exe summarize C:\Logs\Support_1.zip --logs updates --format lines
+```
+
 Times can leave out the seconds, and as a `--to`, a time without seconds takes in that whole minute, as a bare date takes in that whole day.
 
 A zip is read like a folder with all its subfolders, whether it's named or found in a folder being read, such as the client logs ConfigMgr collects as `Support_<id>.zip`. Each log is labeled with its path in the zip, as in `PC1\Support_1.zip\CCM\Logs\UpdatesHandler.log`. TraceView unpacks each log it reads to a temporary file and deletes it at once, and never writes beside the zip. A zip is untrusted input: only stored or deflated logs that aren't encrypted are read, up to 1 GiB each and 4 GiB in all, or in each machine with `--machines`. A log that would pass that is skipped, and the output says so.

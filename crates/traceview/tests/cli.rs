@@ -2219,3 +2219,130 @@ fn fold_turns_a_run_of_one_message_into_one_line() {
         assert_eq!(stderr_code(&output), "usage", "{args:?}");
     }
 }
+
+#[test]
+fn logs_reads_only_the_logs_named_or_in_a_set() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("PC1");
+    std::fs::create_dir_all(&folder).unwrap();
+    for name in [
+        "WUAHandler.log",
+        "WUAHandler-20261130-101500.log",
+        "AppEnforce.log",
+        "PolicyAgent.log",
+    ] {
+        std::fs::write(
+            folder.join(name),
+            sccm_row(&format!("Row in {name}"), 20, 1),
+        )
+        .unwrap();
+    }
+    write_zip(
+        &folder,
+        "Support_1.zip",
+        &[(
+            "CCM/Logs/UpdatesDeployment.log",
+            sccm_row("Deployment row", 20, 1),
+        )],
+    );
+    let path = folder.to_str().unwrap();
+    let files = |json: &Value| -> Vec<String> {
+        json["result"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["file"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    // A set, with a log's rotated copy and a log in a zip.
+    let json = stdout_json(&traceview(&["query", path, "--logs", "updates"]));
+    assert_eq!(json["logs_read"], 3);
+    let mut read = files(&json);
+    read.sort();
+    assert_eq!(
+        read,
+        [
+            r"Support_1.zip\CCM\Logs\UpdatesDeployment.log",
+            "WUAHandler-20261130-101500.log",
+            "WUAHandler.log"
+        ]
+    );
+
+    // Names, in any case and with or without .log, and sets together.
+    let json = stdout_json(&traceview(&[
+        "query",
+        path,
+        "--logs",
+        "appenforce.LOG, osd",
+    ]));
+    assert_eq!(files(&json), ["AppEnforce.log"]);
+
+    // A log named directly is always read.
+    let policy = folder.join("PolicyAgent.log");
+    let json = stdout_json(&traceview(&[
+        "query",
+        path,
+        policy.to_str().unwrap(),
+        "--logs",
+        "AppEnforce",
+    ]));
+    assert_eq!(json["logs_read"], 2);
+
+    // Finding none says what was asked for, and what sets there are.
+    let output = traceview(&["query", path, "--logs", "update"]);
+    assert_eq!(stderr_code(&output), "no_logs");
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("(update)") && error.contains("updates, apps, intune, client, osd"),
+        "{error}"
+    );
+    let output = traceview(&["query", path, "--logs", " , "]);
+    assert_eq!(output.status.code(), Some(2));
+
+    // Across machines, one with none of them is skipped and says why.
+    let other = dir.path().join("PC2");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("CcmExec.log"), sccm_row("Started", 20, 3)).unwrap();
+    let json = stdout_json(&traceview(&[
+        "summarize",
+        dir.path().to_str().unwrap(),
+        "--machines",
+        "--logs",
+        "updates",
+    ]));
+    assert_eq!(json["machines_read"], 1);
+    assert_eq!(json["logs_read"], 3);
+    assert_eq!(json["skipped"][0]["file"], "PC2");
+    assert_eq!(json["skipped"][0]["code"], "no_logs");
+}
+
+#[test]
+fn logs_asked_for_are_found_among_more_than_a_folder_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("WUAHandler.log");
+    std::fs::write(&old, sccm_row("The one wanted", 20, 1)).unwrap();
+    let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(30 * 86_400);
+    std::fs::File::options()
+        .write(true)
+        .open(&old)
+        .unwrap()
+        .set_modified(long_ago)
+        .unwrap();
+    for number in 0..510 {
+        std::fs::write(
+            dir.path().join(format!("Other{number}.log")),
+            sccm_row("Noise", 20, 1),
+        )
+        .unwrap();
+    }
+    let path = dir.path().to_str().unwrap();
+    let all = stdout_json(&traceview(&["query", path, "--text", "wanted"]));
+    assert_eq!(
+        all["result"]["total_matches"], 0,
+        "the newest 500 crowd it out"
+    );
+    let json = stdout_json(&traceview(&["query", path, "--logs", "WUAHandler"]));
+    assert_eq!(json["logs_read"], 1);
+    assert_eq!(json["result"]["rows"][0]["message"], "The one wanted");
+}

@@ -6,11 +6,12 @@ Each release's changes, newest first. Versions follow [Semantic Versioning](http
 
 **Command line**
 
+- `--logs` reads only the logs for a question from the folders and zips given, with their rotated copies, so summaries and AI agents read less. Give names, as in `--logs WUAHandler,AppEnforce`, or a set: `updates`, `apps`, `intune`, `client` or `osd`. A folder with more than 500 logs still finds the ones asked for.
 - `query --fold` folds a run of the same message from one log, apart from its numbers and codes, into one line that says how many, as `trace` does, so a retry loop takes one line instead of a page. `--limit` counts lines, and `--offset` still counts matches.
 
 **AI agents**
 
-- The skill mentions `--fold`. Copies set up for agents update it themselves.
+- The skill mentions `--fold` and `--logs`. Copies set up for agents update it themselves.
 
 ## 0.18.0
 
