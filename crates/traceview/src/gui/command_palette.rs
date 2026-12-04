@@ -5,7 +5,10 @@
 
 use super::fonts::Target;
 use super::layouts;
+use super::settings::SHORTEST_START;
+use super::tab::with_commas;
 use std::path::PathBuf;
+use std::sync::Arc;
 use tv_ui::palette::{Palette, PaletteItem};
 use tv_ui::{Canvas, Event, Point, Rect, Theme};
 
@@ -34,6 +37,8 @@ pub enum Action {
     /// Shows a kind of row again: the name its log's noise list is kept
     /// under, and the row's template.
     Unhide(String, String),
+    /// Hides every row whose template starts with this.
+    HideStarting(String),
     /// A hint that does nothing when chosen.
     Nothing,
 }
@@ -55,6 +60,8 @@ pub enum Mode {
     Watch,
     /// Lists the kinds of row hidden in the tab's logs, to show one again.
     Hidden,
+    /// Asks how the rows to hide start, starting from a row's template.
+    HideStarting,
 }
 
 /// What happened, for the workspace to act on.
@@ -68,6 +75,9 @@ pub struct Outcome {
 }
 
 pub struct CommandPalette {
+    /// For [`Mode::HideStarting`], how many rows of each kind the log has,
+    /// once counted, to say how many would be hidden.
+    kinds: Option<Arc<Vec<(String, usize)>>>,
     pub palette: Palette,
     mode: Mode,
     /// What each listed item does, by its id.
@@ -94,6 +104,7 @@ impl CommandPalette {
             everything,
             rows,
             query: String::new(),
+            kinds: None,
         };
         palette.palette.set_query(query);
         palette.refresh();
@@ -102,6 +113,13 @@ impl CommandPalette {
 
     pub fn mode(&self) -> Mode {
         self.mode
+    }
+
+    /// Takes in the log's kinds of row once they're counted, to say how many
+    /// rows start with what's typed.
+    pub fn set_kinds(&mut self, kinds: Arc<Vec<(String, usize)>>) {
+        self.kinds = Some(kinds);
+        self.refresh();
     }
 
     /// What the match at `index` does.
@@ -123,6 +141,9 @@ impl CommandPalette {
                 "Watch for new rows matching, as in the filter box: exit code level:error"
             }
             Mode::Hidden => "Type to find a kind of hidden row, then press Enter to show it again",
+            Mode::HideStarting => {
+                "Delete the end that varies, then press Enter to hide every row starting with what's left"
+            }
         }
     }
 
@@ -138,6 +159,7 @@ impl CommandPalette {
             Mode::EventLogs => "Open an event log",
             Mode::Watch => "Watch for matches",
             Mode::Hidden => "Hidden rows",
+            Mode::HideStarting => "Hide rows starting with",
         }
     }
 
@@ -227,6 +249,46 @@ impl CommandPalette {
                 }
                 listed.extend(self.everything.iter().cloned());
                 listed
+            }
+            Mode::HideStarting => {
+                let start = query.trim().trim_end_matches('*').trim_end();
+                if start.chars().count() < SHORTEST_START {
+                    vec![(
+                        PaletteItem::new(
+                            &format!("{start}: type at least {SHORTEST_START} characters"),
+                            "",
+                            "",
+                            0,
+                        ),
+                        Action::Nothing,
+                    )]
+                } else {
+                    let rows = match &self.kinds {
+                        None => "Counting this log's rows...".to_string(),
+                        Some(kinds) => {
+                            let rows: usize = kinds
+                                .iter()
+                                .filter(|(kind, _)| kind.starts_with(start))
+                                .map(|(_, count)| count)
+                                .sum();
+                            match rows {
+                                1 => "1 row in this log starts this way".to_string(),
+                                rows => {
+                                    format!("{} rows in this log start this way", with_commas(rows))
+                                }
+                            }
+                        }
+                    };
+                    vec![(
+                        PaletteItem::new(
+                            &format!("Hide rows starting with: {start}"),
+                            &rows,
+                            "Enter",
+                            0,
+                        ),
+                        Action::HideStarting(start.to_string()),
+                    )]
+                }
             }
             Mode::Font(_) | Mode::Keys | Mode::EventLogs | Mode::Hidden => self.everything.clone(),
         };

@@ -168,6 +168,7 @@ pub fn commands() -> Vec<(u32, String, &'static str)> {
         (command::HIDE_ROWS, "hide_rows", ""),
         (command::SHOW_HIDDEN, "show_hidden", "Ctrl+Shift+H"),
         (command::HIDDEN_ROWS, "hidden_rows", ""),
+        (command::HIDE_STARTING, "hide_rows_starting", ""),
         (command::PALETTE, "palette", "Ctrl+K"),
         (command::SIDEBAR, "sidebar", "Ctrl+B"),
         (command::SPLIT, "split", "Ctrl+\\"),

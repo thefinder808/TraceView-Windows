@@ -996,6 +996,15 @@ impl Tab {
         self.show_hidden
     }
 
+    /// The log a row of the tab comes from, the row given or else the
+    /// selected one.
+    pub fn row_log(&self, row: Option<usize>) -> Option<SharedLog> {
+        let row = row.or_else(|| self.cursor_file_row())?;
+        let document = self.document()?;
+        let (source, _) = document.locate(row)?;
+        Some(document.sources[source].log.clone())
+    }
+
     /// The log a row of the tab comes from, and the row's template, to hide
     /// rows of its kind: the row given, in the file or merged timeline, or
     /// else the selected one.
