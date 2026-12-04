@@ -167,6 +167,8 @@ To see what happened last, `--newest-first` starts from the end, so `--limit 10`
 .\traceview.exe query C:\Windows\CCM\Logs\AppEnforce.log --min-level error --newest-first --limit 10 --format lines
 ```
 
+`--fold` folds a run of the same message from one log, apart from its numbers and codes, into one line that says how many, as `trace` does, so a retry loop takes one line instead of a page: `CAS.log:2 ... [4 more like it, to row 6 (10:00:00)] | Retrying in 15 minutes, attempt 1`. `--limit` then counts lines, while `--offset` still counts matches, and the first line says which matches the page holds. It can't be used with `--context`, `--count-by` or `--unless-followed-by`.
+
 `--context 5` adds the five rows before and after each match, from its own log, whatever the filters say, so you can see what led up to an error without opening the file. In lines, those rows are indented and `--` separates the groups, and matches close together share a group. In JSON, each match gets `before` and `after` lists:
 
 ```powershell

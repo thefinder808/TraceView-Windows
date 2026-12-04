@@ -2140,3 +2140,82 @@ fn times_can_be_given_as_a_span_back_from_now() {
     let output = traceview(&["query", path, "--from", "7w"]);
     assert_eq!(stderr_code(&output), "invalid_time");
 }
+
+#[test]
+fn fold_turns_a_run_of_one_message_into_one_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("CAS.log");
+    let mut text = sccm_row("Download failed - error 0x80004005", 20, 3);
+    for attempt in 1..=5 {
+        text += &sccm_row(&format!("Retrying in 15 minutes, attempt {attempt}"), 20, 2);
+    }
+    text += &sccm_row("Download failed - error 0x80070005", 21, 3);
+    text += &sccm_row("Done", 21, 1);
+    std::fs::write(&path, text).unwrap();
+    let path = path.to_str().unwrap();
+
+    let lines = lines_of(&["query", path, "--fold", "--format", "lines"]);
+    assert_eq!(lines.len(), 5, "{lines:#?}");
+    assert!(lines[2].starts_with("CAS.log:2 "), "{}", lines[2]);
+    assert!(
+        lines[2].contains("[4 more like it, to row 6 (10:00:00)]"),
+        "{}",
+        lines[2]
+    );
+    // Not straight after the first, so the second failure is a line of its own.
+    assert!(lines[3].starts_with("CAS.log:7 "), "{}", lines[3]);
+
+    let json = stdout_json(&traceview(&["query", path, "--fold"]));
+    let result = &json["result"];
+    assert_eq!(result["total_matches"], 8);
+    assert_eq!(result["matches_shown"], 8);
+    assert_eq!(result["rows"][1]["repeats"], 4);
+    assert_eq!(result["rows"][1]["last_row"], 6);
+    assert!(result["rows"][0].get("repeats").is_none());
+    let plain = stdout_json(&traceview(&["query", path]));
+    assert!(plain["result"].get("matches_shown").is_none());
+
+    // --limit counts lines, and --offset matches, so pages carry on in step.
+    let first = lines_of(&["query", path, "--fold", "--limit", "2", "--format", "lines"]);
+    assert!(
+        first[0].contains("Showing matches 1-6 as 2 lines. Next page: --offset 6."),
+        "{}",
+        first[0]
+    );
+    let next = lines_of(&[
+        "query", path, "--fold", "--limit", "2", "--offset", "6", "--format", "lines",
+    ]);
+    assert!(next[1].starts_with("CAS.log:7 "), "{next:#?}");
+    assert!(next[2].starts_with("CAS.log:8 "), "{next:#?}");
+
+    // Filters apply first, so it folds what matched.
+    let warnings = lines_of(&[
+        "query",
+        path,
+        "--fold",
+        "--min-level",
+        "warning",
+        "--format",
+        "lines",
+    ]);
+    assert_eq!(warnings.len(), 4, "{warnings:#?}");
+
+    for args in [
+        &["query", path, "--fold", "--context", "2"][..],
+        &["query", path, "--fold", "--count-by", "day"],
+        &[
+            "query",
+            path,
+            "--fold",
+            "--text",
+            "a",
+            "--unless-followed-by",
+            "b",
+        ],
+        &["trace", "x", path, "--fold"],
+    ] {
+        let output = traceview(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert_eq!(stderr_code(&output), "usage", "{args:?}");
+    }
+}

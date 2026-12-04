@@ -83,6 +83,10 @@ Query options:
   --offset <n>         Skip this many matches
   --limit <n>          Matches per page (default 100, maximum 1000)
   --newest-first       Newest matches first, so --limit 10 gives the last ten
+  --fold               Fold runs of the same message from one log, apart from
+                       its numbers and codes, into one line that says how many,
+                       as trace does, so a retry loop takes one line. --limit
+                       counts lines, and --offset still counts matches
   --context <n>        Show the n rows before and after each match, from its
                        own log, whatever the filters say (at most 50). In
                        lines, they're indented, and -- splits the groups
@@ -292,6 +296,8 @@ struct Shape {
     newest_first: bool,
     /// Rows to show before and after each match, from its own log.
     context: usize,
+    /// Fold runs of the same message from one log into one line.
+    fold: bool,
     /// For summaries: look for signs of trouble logged at info level.
     symptoms: bool,
     /// For summaries: each subfolder or zip is a machine, summarized on its
@@ -315,6 +321,7 @@ impl Default for Shape {
             count_by: None,
             newest_first: false,
             context: 0,
+            fold: false,
             symptoms: false,
             machines: false,
             rare: false,
@@ -476,6 +483,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             "--rare" if !is_query => shape.rare = true,
             "--hide-noise" => shape.hide_noise = true,
             "--newest-first" if is_query => shape.newest_first = true,
+            "--fold" if is_query && !is_trace => shape.fold = true,
             "--context" if is_query => {
                 shape.context = parse_number(&arg, &value(&arg)?)?;
                 if shape.context > MOST_CONTEXT {
@@ -562,6 +570,10 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             "--count-by gives counts, not rows, so it can't take --fields, --newest-first or --context"
                 .to_string(),
         );
+    }
+    if shape.fold && (shape.count_by.is_some() || shape.context > 0 || unless_followed_by.is_some())
+    {
+        return Err("--fold can't take --count-by, --context or --unless-followed-by".to_string());
     }
     if unless_followed_by.is_some() && query.text.is_none() {
         return Err(
@@ -883,6 +895,15 @@ struct LogRow {
     /// For one started again, the match that came next.
     #[serde(skip_serializing_if = "Option::is_none")]
     next_match: Option<NextMatch>,
+    /// With `--fold`, matches straight after it from the same log with the
+    /// same message apart from its numbers and codes, folded into it.
+    #[serde(skip_serializing_if = "is_zero")]
+    repeats: usize,
+    /// The last of those rows, and its time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_row: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_timestamp: Option<String>,
 }
 
 /// The next match after one that nothing closed, in the same log.
@@ -921,6 +942,10 @@ struct MergedResult {
     still_open: Option<u64>,
     /// In time order across every log, or the reverse when newest first.
     rows: Vec<LogRow>,
+    /// With `--fold`, how many matches this page's lines hold, from
+    /// `offset`. The next page starts after them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    matches_shown: Option<usize>,
     next_offset: Option<usize>,
 }
 
@@ -1641,13 +1666,15 @@ fn row_lines(rows: &[LogRow], shape: &Shape) -> Vec<String> {
     let mut open: Option<Group> = None;
     for row in rows {
         let (Some(before), Some(after)) = (&row.before, &row.after) else {
-            lines.push(row_line(
-                &row.file,
-                &row.record,
-                false,
-                unclosed_label(row),
-                shape,
-            ));
+            let label = unclosed_label(row).or_else(|| {
+                fold_label(
+                    row.record.timestamp.as_deref(),
+                    row.repeats,
+                    row.last_row,
+                    row.last_timestamp.as_deref(),
+                )
+            });
+            lines.push(row_line(&row.file, &row.record, false, label, shape));
             continue;
         };
         let first = row.record.row - before.len() as u64;
@@ -1698,10 +1725,22 @@ fn header_line(what: &str, result: &MergedResult) -> String {
         ));
     }
     if !result.rows.is_empty() {
+        // Folded, a page's lines hold more matches than they number.
+        let shown = match result.matches_shown {
+            Some(matches) => format!(
+                "matches {}-{} as {}",
+                result.offset + 1,
+                result.offset + matches,
+                counted(result.rows.len() as u64, "line")
+            ),
+            None => format!(
+                "{}-{}",
+                result.offset + 1,
+                result.offset + result.rows.len()
+            ),
+        };
         line.push_str(&format!(
-            " Showing {}-{}{}.",
-            result.offset + 1,
-            result.offset + result.rows.len(),
+            " Showing {shown}{}.",
             if result.newest_first {
                 ", newest first"
             } else {
@@ -2419,16 +2458,29 @@ fn brief_time<'a>(own: Option<&str>, other: &'a str) -> &'a str {
     shown.unwrap_or(other)
 }
 
+/// What lines say about a line with rows folded into it: how many, and the
+/// last one's row and time.
+fn fold_label(
+    own_time: Option<&str>,
+    repeats: usize,
+    last_row: Option<u64>,
+    last_time: Option<&str>,
+) -> Option<String> {
+    let last = last_row.filter(|_| repeats > 0)?;
+    let at = last_time.map_or_else(String::new, |time| {
+        format!(" ({})", brief_time(own_time, time))
+    });
+    Some(format!("{repeats} more like it, to row {last}{at}"))
+}
+
 /// What lines say about a trace line with rows folded into it.
 fn folded_label(line: &TraceLine) -> Option<String> {
-    let last = line.last_row.filter(|_| line.repeats > 0)?;
-    let at = line
-        .last_timestamp
-        .as_deref()
-        .map_or_else(String::new, |time| {
-            format!(" ({})", brief_time(line.record.timestamp.as_deref(), time))
-        });
-    Some(format!("{} more like it, to row {last}{at}", line.repeats))
+    fold_label(
+        line.record.timestamp.as_deref(),
+        line.repeats,
+        line.last_row,
+        line.last_timestamp.as_deref(),
+    )
 }
 
 /// Follows an ID through logs: every row with it, as one timeline, with runs
@@ -2710,6 +2762,24 @@ fn merged_query(
         .unwrap_or(query::DEFAULT_LIMIT)
         .clamp(1, query::MAX_LIMIT);
     let start = request.offset.min(rows.len());
+    if shape.fold {
+        let (page, covered) = folded_page(opened, &rows, start, limit, request.first_line)?;
+        let end = start + covered;
+        return Ok(MergedResult {
+            total_rows: opened.iter().map(|log| log.log.rows() as u64).sum(),
+            total_matches: rows.len() as u64,
+            offset: start,
+            limit,
+            newest_first,
+            context,
+            unless_followed_by: None,
+            started_again: None,
+            still_open: None,
+            rows: page,
+            matches_shown: Some(covered),
+            next_offset: (end < rows.len()).then_some(end),
+        });
+    }
     let end = start.saturating_add(limit).min(rows.len());
     let (mut buffer, mut scratch) = (Vec::new(), Vec::new());
     let mut page = rows[start..end]
@@ -2760,6 +2830,9 @@ fn merged_query(
                     Unclosed::StillOpen => "still_open",
                 }),
                 next_match,
+                repeats: 0,
+                last_row: None,
+                last_timestamp: None,
             })
         })
         .collect::<io::Result<Vec<_>>>()?;
@@ -2784,8 +2857,83 @@ fn merged_query(
         started_again,
         still_open,
         rows: page,
+        matches_shown: None,
         next_offset: (end < rows.len()).then_some(end),
     })
+}
+
+/// Matches a folded page reads at most, so a run of one message many
+/// thousands long still ends a page.
+const MOST_FOLDED: usize = 20_000;
+/// Matches read at once while folding. Each log's among them are read
+/// together, as a log on a network share is slow to ask row by row.
+const FOLD_BATCH: usize = 1000;
+
+/// A page of matches, from match `start`, with runs of the same message from
+/// one log, apart from its numbers and codes, folded into one line, as trace
+/// folds them. It ends before the line after `limit`, or once it has read
+/// [`MOST_FOLDED`] matches. Returns the lines, and how many matches they hold.
+fn folded_page(
+    opened: &[Opened],
+    rows: &[(usize, u32)],
+    start: usize,
+    limit: usize,
+    first_line: bool,
+) -> io::Result<(Vec<LogRow>, usize)> {
+    let mut lines: Vec<LogRow> = Vec::new();
+    let mut last_kind: Option<(usize, Vec<u8>)> = None;
+    let mut template = Vec::new();
+    let most = rows.len().min(start.saturating_add(MOST_FOLDED));
+    let mut at = start;
+    while at < most {
+        let batch = &rows[at..at.saturating_add(FOLD_BATCH).min(most)];
+        let mut records: Vec<HashMap<u32, RowRecord>> = Vec::with_capacity(opened.len());
+        for (index, file) in opened.iter().enumerate() {
+            let mut mine: Vec<u32> = batch
+                .iter()
+                .filter(|(log, _)| *log == index)
+                .map(|(_, row)| *row)
+                .collect();
+            mine.sort_unstable();
+            let read = query::read_records(&file.log, &mine)?;
+            records.push(mine.into_iter().zip(read).collect());
+        }
+        for (index, row) in batch {
+            let Some(mut record) = records[*index].remove(row) else {
+                at += 1;
+                continue;
+            };
+            if first_line {
+                record.keep_first_line();
+            }
+            summary::normalize(record.message.as_bytes(), &mut template);
+            let same = last_kind
+                .as_ref()
+                .is_some_and(|(log, kind)| log == index && *kind == template);
+            if let Some(line) = lines.last_mut().filter(|_| same) {
+                line.repeats += 1;
+                line.last_row = Some(record.row);
+                line.last_timestamp = record.timestamp;
+            } else if lines.len() == limit {
+                return Ok((lines, at - start));
+            } else {
+                last_kind = Some((*index, template.clone()));
+                lines.push(LogRow {
+                    file: opened[*index].label.clone(),
+                    record,
+                    before: None,
+                    after: None,
+                    unclosed: None,
+                    next_match: None,
+                    repeats: 0,
+                    last_row: None,
+                    last_timestamp: None,
+                });
+            }
+            at += 1;
+        }
+    }
+    Ok((lines, at - start))
 }
 
 /// The time range a summary keeps, in words for its first line.
