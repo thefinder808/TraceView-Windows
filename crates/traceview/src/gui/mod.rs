@@ -65,8 +65,65 @@ pub fn saved_noise() -> NoiseLists {
     settings::location()
         .and_then(|path| std::fs::read_to_string(path).ok())
         .and_then(|text| settings::parse(&text).ok())
-        .map(|saved| saved.noise)
+        .map(|saved| {
+            let mut lists = saved.noise;
+            for (key, hidden) in saved.agent_noise {
+                let list = lists.entry(key).or_default();
+                list.extend(hidden);
+                list.sort();
+                list.dedup();
+            }
+            lists
+        })
         .unwrap_or_default()
+}
+
+/// A kind of row hidden as noise, for `traceview noise list`.
+pub struct HiddenKind {
+    /// The name its log's list is kept under, such as `wuahandler.log`.
+    pub log: String,
+    pub template: String,
+    /// Whether an AI agent hid it, rather than the window.
+    pub by_agent: bool,
+}
+
+/// Every kind of row hidden as noise, the window's first, by log.
+pub fn hidden_kinds() -> Result<Vec<HiddenKind>, String> {
+    let saved = settings::read_saved()?;
+    let kinds = |lists: &NoiseLists, by_agent: bool| -> Vec<HiddenKind> {
+        lists
+            .iter()
+            .flat_map(|(log, hidden)| {
+                hidden.iter().map(move |template| HiddenKind {
+                    log: log.clone(),
+                    template: template.clone(),
+                    by_agent,
+                })
+            })
+            .collect()
+    };
+    let mut all = kinds(&saved.noise, false);
+    all.extend(kinds(&saved.agent_noise, true));
+    all.sort_by(|a, b| a.log.cmp(&b.log).then(a.by_agent.cmp(&b.by_agent)));
+    Ok(all)
+}
+
+/// Hides a kind of row for an AI agent, in the saved settings, marked as the
+/// agent's. Returns false if it was hidden already. A window that's open
+/// loads the change, as it loads any edit.
+pub fn hide_for_agent(log_name: &str, template: &str) -> Result<bool, String> {
+    settings::change_saved(|saved| saved.hide_by_agent(log_name, template))
+}
+
+/// Shows again a kind of row an AI agent hid. Returns false if no agent hid
+/// it.
+pub fn unhide_for_agent(log_name: &str, template: &str) -> Result<bool, String> {
+    settings::change_saved(|saved| Ok(saved.unhide_by_agent(log_name, template)))
+}
+
+/// The name a log's noise list is kept under, from a name as typed.
+pub fn noise_key_for_name(name: &str) -> String {
+    settings::noise_key_for_name(name)
 }
 
 /// The kinds of row the noise lists hide in any of these logs.

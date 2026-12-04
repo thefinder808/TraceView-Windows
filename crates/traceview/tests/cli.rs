@@ -2346,3 +2346,86 @@ fn logs_asked_for_are_found_among_more_than_a_folder_reads() {
     assert_eq!(json["logs_read"], 1);
     assert_eq!(json["result"]["rows"][0]["message"], "The one wanted");
 }
+
+/// Runs with `app_data` as %APPDATA%, so settings it saves stay there.
+fn traceview_in(app_data: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_traceview"))
+        .args(args)
+        .env("APPDATA", app_data)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn an_agent_can_hide_kinds_of_row_and_show_its_own_again() {
+    let app_data = tempfile::tempdir().unwrap();
+    let app_data = app_data.path();
+    let run = |args: &[&str]| traceview_in(app_data, args);
+    let empty = run(&["noise", "list", "--format", "lines"]);
+    assert_eq!(
+        String::from_utf8_lossy(&empty.stdout).trim(),
+        "# No kinds of row are hidden as noise yet."
+    );
+
+    let added = stdout_json(&run(&["noise", "add", "AppEnforce", "Disk full"]));
+    assert_eq!(
+        added,
+        serde_json::json!({"log": "appenforce.log", "template": "Disk full", "changed": true})
+    );
+    let again = stdout_json(&run(&["noise", "add", "AppEnforce.log", "Disk full"]));
+    assert_eq!(again["changed"], false);
+    let listed = stdout_json(&run(&["noise", "list"]));
+    assert_eq!(
+        listed["kinds"],
+        serde_json::json!([{"log": "appenforce.log", "template": "Disk full", "hidden_by": "agent"}])
+    );
+    let settings = app_data.join(r"TraceView\traceview.toml");
+    assert!(std::fs::read_to_string(&settings)
+        .unwrap()
+        .contains("[agent_noise]"));
+
+    // --hide-noise leaves it out, as it does the window's.
+    let dir = machines_folder();
+    let pc1 = dir.path().join(r"PC1\CCM\Logs\AppEnforce.log");
+    let pc1 = pc1.to_str().unwrap();
+    let json = stdout_json(&run(&["query", pc1, "--hide-noise"]));
+    assert_eq!(json["result"]["total_matches"], 1);
+
+    let removed = stdout_json(&run(&["noise", "remove", "AppEnforce", "Disk full"]));
+    assert_eq!(removed["changed"], true);
+    let gone = run(&["noise", "remove", "AppEnforce", "Disk full"]);
+    assert_eq!(gone.status.code(), Some(1));
+    assert_eq!(stderr_code(&gone), "not_hidden");
+
+    // A kind hidden in the window isn't an agent's to show again.
+    std::fs::write(
+        &settings,
+        "[noise]\n\"appenforce.log\" = [\"Install failed with <n>\"]\n",
+    )
+    .unwrap();
+    let theirs = run(&["noise", "remove", "AppEnforce", "Install failed with <n>"]);
+    assert_eq!(stderr_code(&theirs), "not_hidden");
+    let lines = run(&["noise", "list", "--format", "lines"]);
+    let lines = String::from_utf8_lossy(&lines.stdout);
+    assert!(
+        lines.contains("appenforce.log window | Install failed with <n>"),
+        "{lines}"
+    );
+
+    for args in [
+        &["noise"][..],
+        &["noise", "add", "AppEnforce"],
+        &["noise", "add", "AppEnforce", "two\nlines"],
+        &["noise", "drop", "AppEnforce", "x"],
+    ] {
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert_eq!(stderr_code(&output), "usage", "{args:?}");
+    }
+
+    // A settings file with a mistake is never written over.
+    std::fs::write(&settings, "theme = \n").unwrap();
+    let broken = run(&["noise", "add", "AppEnforce", "Disk full"]);
+    assert_eq!(stderr_code(&broken), "settings_error");
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), "theme = \n");
+}

@@ -80,6 +80,9 @@ pub struct Settings {
     /// `wuahandler.log`. Each kind is a row's template: its message with the
     /// numbers, codes and IDs that vary written as `<n>`, `<hex>` or `<guid>`.
     pub noise: BTreeMap<String, Vec<String>>,
+    /// Kinds of row an AI agent hid, with `traceview noise add`, by log name
+    /// as in `noise`. Kept apart, so the window can say who hid them.
+    pub agent_noise: BTreeMap<String, Vec<String>>,
 }
 
 /// Searches run in a box, for its history list.
@@ -264,6 +267,7 @@ impl Default for Settings {
             filter_history: SearchHistory::default(),
             find_history: SearchHistory::default(),
             noise: BTreeMap::new(),
+            agent_noise: BTreeMap::new(),
         }
     }
 }
@@ -323,6 +327,71 @@ pub fn noise_name(log: &Path) -> String {
         .file_name()
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
     super::places::current_name(&name).unwrap_or(name)
+}
+
+/// The name a log's noise list is kept under, from a log's name as typed,
+/// such as `WUAHandler`, `WUAHandler.log` or `WUAHandler.lo_`.
+pub fn noise_key_for_name(name: &str) -> String {
+    let name = name.trim();
+    if Path::new(name).extension().is_some() {
+        noise_key(Path::new(name))
+    } else {
+        noise_key(Path::new(&format!("{name}.log")))
+    }
+}
+
+/// Adds a kind of row to one of the noise lists, unless it's there already.
+/// Returns false if it was.
+fn add_kind(
+    lists: &mut BTreeMap<String, Vec<String>>,
+    key: String,
+    template: &str,
+) -> Result<bool, String> {
+    if !lists.contains_key(&key) && lists.len() >= MOST_NOISY_LOGS {
+        return Err(format!(
+            "Rows are hidden in {MOST_NOISY_LOGS} kinds of log already, so show some again first"
+        ));
+    }
+    let list = lists.entry(key).or_default();
+    if list.iter().any(|hidden| hidden == template) {
+        return Ok(false);
+    }
+    if list.len() >= MOST_HIDDEN_PER_LOG {
+        return Err(format!(
+            "{MOST_HIDDEN_PER_LOG} kinds of row are hidden in this log already, so show some again first"
+        ));
+    }
+    list.push(template.to_string());
+    Ok(true)
+}
+
+/// Takes a kind of row out of one of the noise lists. Returns false if it
+/// wasn't there.
+fn remove_kind(lists: &mut BTreeMap<String, Vec<String>>, key: &str, template: &str) -> bool {
+    let Some(list) = lists.get_mut(key) else {
+        return false;
+    };
+    let before = list.len();
+    list.retain(|hidden| hidden != template);
+    let removed = list.len() < before;
+    if list.is_empty() {
+        lists.remove(key);
+    }
+    removed
+}
+
+/// Keeps hand-edited noise lists to the rules: no blanks or repeats, and no
+/// more than the most of each.
+fn tidy_lists(lists: &mut BTreeMap<String, Vec<String>>) {
+    for hidden in lists.values_mut() {
+        let mut seen = BTreeSet::new();
+        hidden.retain(|template| !template.trim().is_empty() && seen.insert(template.clone()));
+        hidden.truncate(MOST_HIDDEN_PER_LOG);
+    }
+    lists.retain(|_, hidden| !hidden.is_empty());
+    while lists.len() > MOST_NOISY_LOGS {
+        lists.pop_last();
+    }
 }
 
 /// The kinds of row the noise lists hide in any of these logs.
@@ -385,11 +454,15 @@ impl Settings {
     /// The kinds of row hidden in any of these logs, as a merged tab hides
     /// what each of its logs' lists names.
     pub fn hidden_for(&self, logs: &[PathBuf]) -> Vec<String> {
-        hidden_in(&self.noise, logs)
+        let mut hidden = hidden_in(&self.noise, logs);
+        hidden.extend(hidden_in(&self.agent_noise, logs));
+        hidden.sort();
+        hidden.dedup();
+        hidden
     }
 
     /// Hides a kind of row in every log with this one's name. Returns false
-    /// if it was hidden already.
+    /// if it was hidden already. One an agent hid becomes the window's own.
     pub fn hide(&mut self, log: &Path, template: &str) -> Result<bool, String> {
         if template.trim().is_empty() {
             return Err(
@@ -397,32 +470,53 @@ impl Settings {
             );
         }
         let key = noise_key(log);
-        if !self.noise.contains_key(&key) && self.noise.len() >= MOST_NOISY_LOGS {
-            return Err(format!(
-                "Rows are hidden in {MOST_NOISY_LOGS} kinds of log already, so show some again first"
-            ));
-        }
-        let list = self.noise.entry(key).or_default();
-        if list.iter().any(|hidden| hidden == template) {
-            return Ok(false);
-        }
-        if list.len() >= MOST_HIDDEN_PER_LOG {
-            return Err(format!(
-                "{MOST_HIDDEN_PER_LOG} kinds of row are hidden in this log already, so show some again first"
-            ));
-        }
-        list.push(template.to_string());
-        Ok(true)
+        let was_agents = remove_kind(&mut self.agent_noise, &key, template);
+        add_kind(&mut self.noise, key, template).map(|added| added || was_agents)
     }
 
-    /// Shows a kind of row again in logs whose list is kept under `key`.
-    pub fn unhide(&mut self, key: &str, template: &str) {
-        if let Some(list) = self.noise.get_mut(key) {
-            list.retain(|hidden| hidden != template);
-            if list.is_empty() {
-                self.noise.remove(key);
-            }
+    /// Hides a kind of row in logs of this name for an AI agent, as
+    /// `traceview noise add` does, marked as the agent's. Returns false if it
+    /// was hidden already, by the window or an agent.
+    pub fn hide_by_agent(&mut self, log_name: &str, template: &str) -> Result<bool, String> {
+        if template.trim().is_empty() {
+            return Err("the template is empty".to_string());
         }
+        let key = noise_key_for_name(log_name);
+        if key == ".log" {
+            return Err("the log's name is empty".to_string());
+        }
+        if self
+            .noise
+            .get(&key)
+            .is_some_and(|list| list.iter().any(|hidden| hidden == template))
+        {
+            return Ok(false);
+        }
+        add_kind(&mut self.agent_noise, key, template)
+    }
+
+    /// Shows again a kind of row an AI agent hid. Returns false if no agent
+    /// hid it, as kinds hidden in the window are shown again there.
+    pub fn unhide_by_agent(&mut self, log_name: &str, template: &str) -> bool {
+        remove_kind(
+            &mut self.agent_noise,
+            &noise_key_for_name(log_name),
+            template,
+        )
+    }
+
+    /// Whether an AI agent hid this kind of row, rather than the window.
+    pub fn agent_hid(&self, key: &str, template: &str) -> bool {
+        self.agent_noise
+            .get(key)
+            .is_some_and(|list| list.iter().any(|hidden| hidden == template))
+    }
+
+    /// Shows a kind of row again in logs whose list is kept under `key`,
+    /// whoever hid it.
+    pub fn unhide(&mut self, key: &str, template: &str) {
+        remove_kind(&mut self.noise, key, template);
+        remove_kind(&mut self.agent_noise, key, template);
     }
 
     fn tidy(&mut self) {
@@ -448,16 +542,14 @@ impl Settings {
         for rows in self.bookmarks.values_mut() {
             rows.truncate(MOST_BOOKMARKS_PER_LOG);
         }
-        // A hand-edited list keeps no blanks or repeats.
-        for hidden in self.noise.values_mut() {
-            let mut seen = BTreeSet::new();
-            hidden.retain(|template| !template.trim().is_empty() && seen.insert(template.clone()));
-            hidden.truncate(MOST_HIDDEN_PER_LOG);
+        tidy_lists(&mut self.noise);
+        // A kind in both lists is the window's.
+        for (key, hidden) in &mut self.agent_noise {
+            if let Some(own) = self.noise.get(key) {
+                hidden.retain(|template| !own.contains(template));
+            }
         }
-        self.noise.retain(|_, hidden| !hidden.is_empty());
-        while self.noise.len() > MOST_NOISY_LOGS {
-            self.noise.pop_last();
-        }
+        tidy_lists(&mut self.agent_noise);
     }
 }
 
@@ -472,6 +564,48 @@ pub fn parse(text: &str) -> Result<Settings, String> {
     })?;
     settings.tidy();
     Ok(settings)
+}
+
+/// The saved settings, as the command line reads them. A missing file gives
+/// the defaults, and one with a mistake is an error.
+pub fn read_saved() -> Result<Settings, String> {
+    let path =
+        location().ok_or("TraceView's settings folder isn't known, as %APPDATA% isn't set")?;
+    match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            parse(&text).map_err(|error| format!("{} has a mistake: {error}", path.display()))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Settings::default()),
+        Err(error) => Err(format!("couldn't read {}: {error}", path.display())),
+    }
+}
+
+/// Changes the saved settings from outside the window, as the command line
+/// does, through the same store, so an edit made elsewhere is never written
+/// over. Reads the file back to say whether the change was saved.
+pub fn change_saved<T>(
+    change: impl FnOnce(&mut Settings) -> Result<T, String>,
+) -> Result<T, String> {
+    let path =
+        location().ok_or("TraceView's settings folder isn't known, as %APPDATA% isn't set")?;
+    let (store, mut settings, problem) = Store::open(Some(path.clone()));
+    if let Some(problem) = problem {
+        return Err(problem);
+    }
+    let outcome = change(&mut settings)?;
+    store.save(&settings);
+    // Waits for the save.
+    drop(store);
+    let saved = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| parse(&text).ok());
+    if saved.as_ref() != Some(&settings) {
+        return Err(format!(
+            "{} changed while this was saved, so nothing was. Try again",
+            path.display()
+        ));
+    }
+    Ok(outcome)
 }
 
 /// Where settings live: beside the EXE if a settings file is there, which
@@ -709,6 +843,73 @@ mod tests {
         assert!(text.starts_with("# TraceView settings."));
         let (_, loaded, problem) = Store::open(Some(path));
         assert_eq!((loaded, problem), (settings, None));
+    }
+
+    #[test]
+    fn an_agents_kinds_are_kept_apart_and_marked() {
+        let mut settings = Settings::default();
+        for name in [
+            "WUAHandler",
+            "WUAHandler.log",
+            " wuahandler.LO_ ",
+            "WUAHandler-20261130-101500",
+        ] {
+            assert_eq!(noise_key_for_name(name), "wuahandler.log", "{name}");
+        }
+        assert_eq!(
+            settings.hide_by_agent("WUAHandler", "Scan started"),
+            Ok(true)
+        );
+        assert_eq!(
+            settings.hide_by_agent("WUAHandler.log", "Scan started"),
+            Ok(false)
+        );
+        assert!(settings.hide_by_agent("WUAHandler", " ").is_err());
+        assert!(settings.hide_by_agent("", "Scan started").is_err());
+        assert!(settings.agent_hid("wuahandler.log", "Scan started"));
+        let log = PathBuf::from(r"D:\PC1\WUAHandler.lo_");
+        assert_eq!(
+            settings.hidden_for(std::slice::from_ref(&log)),
+            ["Scan started"]
+        );
+
+        // One the window hid already isn't the agent's to add.
+        settings.hide(&log, "Source added").unwrap();
+        assert_eq!(
+            settings.hide_by_agent("WUAHandler", "Source added"),
+            Ok(false)
+        );
+        assert!(!settings.agent_hid("wuahandler.log", "Source added"));
+        assert_eq!(
+            settings.hidden_for(std::slice::from_ref(&log)),
+            ["Scan started", "Source added"]
+        );
+
+        // An agent shows only its own again.
+        assert!(!settings.unhide_by_agent("WUAHandler", "Source added"));
+        assert!(settings.unhide_by_agent("WUAHandler", "Scan started"));
+        assert!(settings.agent_noise.is_empty(), "an empty list goes");
+
+        // Hiding an agent's kind in the window makes it the window's.
+        settings.hide_by_agent("WUAHandler", "Retrying").unwrap();
+        assert_eq!(settings.hide(&log, "Retrying"), Ok(true));
+        assert!(!settings.agent_hid("wuahandler.log", "Retrying"));
+        assert!(settings.noise["wuahandler.log"].contains(&"Retrying".to_string()));
+        // The window shows any again, whoever hid it.
+        settings.hide_by_agent("WUAHandler", "Done").unwrap();
+        settings.unhide("wuahandler.log", "Done");
+        assert!(settings.agent_noise.is_empty());
+
+        // A hand-edited file with a kind in both lists keeps it the window's.
+        let edited = parse(
+            "[noise]
+\"a.log\" = [\"x\"]
+[agent_noise]
+\"a.log\" = [\"x\", \"y\"]
+",
+        )
+        .unwrap();
+        assert_eq!(edited.agent_noise["a.log"], ["y"]);
     }
 
     #[test]
