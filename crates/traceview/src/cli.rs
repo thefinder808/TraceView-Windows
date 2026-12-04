@@ -474,7 +474,7 @@ fn parse_log_names(text: &str) -> Result<Vec<String>, String> {
             .find(|(set, _)| set.eq_ignore_ascii_case(item))
         {
             Some((_, logs)) => names.extend(logs.iter().map(|log| log.to_lowercase())),
-            None => names.push(log_kind(item)),
+            None => names.push(log_kind(&places::typed_log_name(item))),
         }
     }
     names.sort();
@@ -4089,9 +4089,8 @@ fn parse_noise(mut args: impl Iterator<Item = String>) -> Result<Command, String
             "--format" => form = parse_form(&args.next().ok_or("--format needs a value")?)?,
             "--pretty" => pretty = true,
             "--help" | "-h" => return Ok(Command::Help),
-            flag if flag.starts_with("--") => {
-                return Err(format!("unknown option {flag} for noise"))
-            }
+            // Anything else is the log or template, which can start with
+            // dashes, as a separator row's does.
             _ => given.push(arg),
         }
     }

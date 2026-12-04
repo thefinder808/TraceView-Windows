@@ -6,7 +6,7 @@ Each release's changes, newest first. Versions follow [Semantic Versioning](http
 
 **Viewer**
 
-- Hide rows starting with..., on a row's menu, hides every row that starts the same way, for kinds whose end varies, such as an update's title. It fills in the row's text, you delete the part that varies, and it says how many rows in the log start that way before you press Enter. What's left must be at least 8 characters.
+- Hide rows starting with..., on a row's menu, hides every row that starts the same way, for kinds whose end varies, such as an update's title. It fills in the row's text, you delete the part that varies, and it says how many rows in the log start that way before you press Enter. What's left must be at least 8 characters. Hide rows like this on a row whose text ends in `*` asks the same way, as a list reads a trailing `*` as "starts with".
 - View > Hidden rows... says which kinds an AI agent hid, as "Hidden by an AI agent", so you can check them and show any again. Hiding one yourself makes it yours.
 - Noise lists edited in `traceview.toml`, by hand or by an agent, apply to open tabs at once. Before, a tab took them only when it was opened again.
 

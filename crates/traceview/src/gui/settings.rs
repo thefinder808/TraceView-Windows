@@ -335,12 +335,7 @@ pub fn noise_name(log: &Path) -> String {
 /// The name a log's noise list is kept under, from a log's name as typed,
 /// such as `WUAHandler`, `WUAHandler.log` or `WUAHandler.lo_`.
 pub fn noise_key_for_name(name: &str) -> String {
-    let name = name.trim();
-    if Path::new(name).extension().is_some() {
-        noise_key(Path::new(name))
-    } else {
-        noise_key(Path::new(&format!("{name}.log")))
-    }
+    noise_key(Path::new(&super::places::typed_log_name(name)))
 }
 
 /// Checks a kind ending in `*`, which takes in every row that starts with
@@ -485,8 +480,11 @@ impl Settings {
         }
         check_start(template)?;
         let key = noise_key(log);
+        // Added before it's taken from the agent's list, so a full list
+        // leaves it where it was.
+        let added = add_kind(&mut self.noise, key.clone(), template)?;
         let was_agents = remove_kind(&mut self.agent_noise, &key, template);
-        add_kind(&mut self.noise, key, template).map(|added| added || was_agents)
+        Ok(added || was_agents)
     }
 
     /// Hides a kind of row in logs of this name for an AI agent, as
@@ -872,6 +870,9 @@ mod tests {
         ] {
             assert_eq!(noise_key_for_name(name), "wuahandler.log", "{name}");
         }
+        // A dot in a name isn't taken for an extension.
+        assert_eq!(noise_key_for_name("setupapi.dev"), "setupapi.dev.log");
+        assert_eq!(noise_key_for_name("setupapi.dev.log"), "setupapi.dev.log");
         assert_eq!(
             settings.hide_by_agent("WUAHandler", "Scan started"),
             Ok(true)
@@ -915,6 +916,18 @@ mod tests {
         settings.hide_by_agent("WUAHandler", "Done").unwrap();
         settings.unhide("wuahandler.log", "Done");
         assert!(settings.agent_noise.is_empty());
+
+        // A full list leaves an agent's kind as it was.
+        let full = Path::new(r"D:\Full.log");
+        for number in 0..MOST_HIDDEN_PER_LOG {
+            settings.hide(full, &format!("Kind {number:04}")).unwrap();
+        }
+        settings.hide_by_agent("Full", "The agent's").unwrap();
+        assert!(settings.hide(full, "The agent's").is_err());
+        assert!(
+            settings.agent_hid("full.log", "The agent's"),
+            "still hidden"
+        );
 
         // Rows that start a certain way, but not with a word or two.
         assert_eq!(

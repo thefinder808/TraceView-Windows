@@ -116,6 +116,24 @@ pub fn is_log(path: &Path) -> bool {
         })
 }
 
+/// A log's file name from its name as typed, such as `WUAHandler` or
+/// `setupapi.dev`: as typed if it ends in a log's extension, or else with
+/// `.log` added, so a name with a dot in it isn't taken for one with an
+/// extension.
+pub fn typed_log_name(name: &str) -> String {
+    let name = name.trim();
+    let path = Path::new(name);
+    let has_one = is_log(path)
+        || path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("evtx"));
+    if has_one {
+        name.to_string()
+    } else {
+        format!("{name}.log")
+    }
+}
+
 /// The end of `text` after removing `suffix` in any case, if it ends with it.
 fn strip_suffix_ignoring_case<'a>(text: &'a str, suffix: &str) -> Option<&'a str> {
     let start = text.len().checked_sub(suffix.len())?;
