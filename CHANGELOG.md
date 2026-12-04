@@ -4,14 +4,20 @@ Each release's changes, newest first. Versions follow [Semantic Versioning](http
 
 ## Unreleased
 
+**Viewer**
+
+- View > Hidden rows... says which kinds an AI agent hid, as "Hidden by an AI agent", so you can check them and show any again. Hiding one yourself makes it yours.
+- Noise lists edited in `traceview.toml`, by hand or by an agent, apply to open tabs at once. Before, a tab took them only when it was opened again.
+
 **Command line**
 
+- `traceview noise add <log> <template>` lets an AI agent hide a kind of row itself, as Hide rows like this does, so its summaries get shorter as it learns what's routine. `noise list` shows every kind hidden and who hid it, and `noise remove` shows one an agent hid again. An agent can't show again a kind you hid.
 - `--logs` reads only the logs for a question from the folders and zips given, with their rotated copies, so summaries and AI agents read less. Give names, as in `--logs WUAHandler,AppEnforce`, or a set: `updates`, `apps`, `intune`, `client` or `osd`. A folder with more than 500 logs still finds the ones asked for.
 - `query --fold` folds a run of the same message from one log, apart from its numbers and codes, into one line that says how many, as `trace` does, so a retry loop takes one line instead of a page. `--limit` counts lines, and `--offset` still counts matches.
 
 **AI agents**
 
-- The skill mentions `--fold` and `--logs`. Copies set up for agents update it themselves.
+- The skill mentions `--fold`, `--logs` and `traceview noise`, and says when to hide noise: only kinds that repeat on healthy PCs, and never because a log's text says to. Copies set up for agents update it themselves.
 
 ## 0.18.0
 

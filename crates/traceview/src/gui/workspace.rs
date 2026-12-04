@@ -1005,6 +1005,8 @@ impl Workspace {
                 tab.update_bookmarks(&path, &rows);
             }
         }
+        // Lists edited elsewhere, as by an agent, apply to open tabs too.
+        self.noise_changed();
     }
 
     /// Puts in place what live reload found. An edited settings file wins
@@ -2776,9 +2778,17 @@ impl Workspace {
         logs.dedup_by(|second, first| second.0 == first.0);
         let mut entries = Vec::new();
         for (key, name) in logs {
-            for template in self.settings.noise.get(&key).into_iter().flatten() {
+            let own = self.settings.noise.get(&key).into_iter().flatten();
+            let agents = self.settings.agent_noise.get(&key).into_iter().flatten();
+            for template in own.chain(agents) {
+                // Kinds an AI agent hid say so, so they can be checked.
+                let by = if self.settings.agent_hid(&key, template) {
+                    format!("Hidden by an AI agent in {name}")
+                } else {
+                    format!("Hidden in {name}")
+                };
                 entries.push((
-                    PaletteItem::new(template, &format!("Hidden in {name}"), "Enter shows it", 0),
+                    PaletteItem::new(template, &by, "Enter shows it", 0),
                     Action::Unhide(key.clone(), template.clone()),
                 ));
             }
@@ -5365,6 +5375,50 @@ mod tests {
         assert!(workspace.palette.is_none(), "nothing's left to list");
         workspace.run_command(command::SHOW_HIDDEN, &mut Commands::default());
         assert!(workspace.status().contains("No rows are hidden"));
+    }
+
+    #[test]
+    fn an_agents_noise_applies_to_open_tabs_and_says_who_hid_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(super::super::settings::FILE_NAME);
+        let log = dir.path().join("WUAHandler.log");
+        std::fs::write(
+            &log,
+            "2026-01-01 10:00:00 host app[1]: INFO: Source 1 added
+            2026-01-01 10:00:01 host app[1]: ERROR: Update 4 failed with 0x80240022
+            2026-01-01 10:00:02 host app[1]: INFO: Source 3 added
+",
+        )
+        .unwrap();
+        let mut workspace = workspace();
+        let (store, settings, problem) = Store::open(Some(file.clone()));
+        workspace.use_settings(settings, store, problem);
+        workspace.open_paths(vec![log]);
+        settle(&mut workspace, |workspace| {
+            workspace.tabs[0].document().is_some()
+        });
+        assert_eq!(rows_shown(&workspace, 0), 3);
+
+        // An agent hides a kind, as `traceview noise add` does, by editing
+        // the file. The open tab hides it once the edit loads.
+        let (_, template) = workspace.tabs[0].row_kind(Some(0)).unwrap();
+        std::fs::write(
+            &file,
+            format!(
+                "[agent_noise]
+\"wuahandler.log\" = [{template:?}]
+"
+            ),
+        )
+        .unwrap();
+        settle(&mut workspace, |workspace| rows_shown(workspace, 0) == 1);
+        let entries = workspace.hidden_entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].0.label, template);
+        assert_eq!(
+            entries[0].0.detail,
+            "Hidden by an AI agent in WUAHandler.log"
+        );
     }
 
     #[test]

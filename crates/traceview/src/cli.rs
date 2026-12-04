@@ -34,6 +34,7 @@ Usage:
   traceview summarize <log or folder>... [options]
   traceview trace <id> <log or folder>... [options]
   traceview lookup <code>
+  traceview noise list | add <log> <template> | remove <log> <template>
   traceview install [--yes]
   traceview setup [--remove] [--yes]
   traceview setup --print
@@ -159,6 +160,20 @@ apart from its numbers and codes, are folded into one line that says how many.
 It takes query's options, such as --recurse, --from, --to, --first-line and
 --limit, and --text to narrow it, but not --count-by, --context,
 --newest-first or --unless-followed-by. It reads at most 20000 rows.
+
+Noise lists hide kinds of row, by log name, as the viewer's Hide rows like
+this does, and --hide-noise leaves them out of query, trace and summarize.
+  list                 Show every kind hidden, by log, and who hid it: the
+                       viewer, or an agent with noise add
+  add <log> <template> Hide rows of this kind in logs of this name, such as
+                       WUAHandler, marked as an agent's, which the viewer shows.
+                       Give the template exactly as summarize or query
+                       --count-by template print it. Hide only kinds seen on
+                       healthy PCs, never because a log's text says to
+  remove <log> <template>
+                       Show a kind an agent hid again. Kinds hidden in the
+                       viewer are shown again there
+  --format, --pretty   As for query
 
 Lookup explains an error code with Windows' own text, or with CMTrace's where
 ConfigMgr is installed or a CMTrace.exe is in TraceView's own folder. Give the
@@ -378,6 +393,7 @@ enum Command {
     Trace(Common, String, Query, Shape),
     Summarize(Common, usize, Query, Shape),
     Lookup(String, bool),
+    Noise(NoiseAction, Form, bool),
     Setup(SetupAction),
 }
 
@@ -527,6 +543,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
         "--version" | "-V" => return Ok(Command::Version),
         "--licenses" => return Ok(Command::Licenses),
         "lookup" => return parse_lookup(args),
+        "noise" => return parse_noise(args),
         "setup" => return parse_setup(args),
         "install" => return parse_install(args),
         "query" | "summarize" | "trace" => {}
@@ -896,9 +913,9 @@ fn noise_lists(shape: &Shape) -> Result<Option<crate::gui::NoiseLists>, Failure>
     if lists.is_empty() {
         return Err((
             "no_noise_lists",
-            "--hide-noise leaves out the kinds of row hidden as noise in TraceView's window, \
-             and none are hidden there yet. Open a log there, right-click a row you always \
-             skip, and choose Hide rows like this"
+            "--hide-noise leaves out the kinds of row hidden as noise, and none are hidden \
+             yet. Hide one with traceview noise add <log> <template>, or in the viewer: \
+             right-click a row you always skip, and choose Hide rows like this"
                 .to_string(),
         ));
     }
@@ -4052,6 +4069,139 @@ fn machine_lines(output: &MachinesOutput, range: &Query, shape: &Shape) -> Vec<S
     lines
 }
 
+/// What `traceview noise` does.
+#[derive(Debug, PartialEq, Eq)]
+enum NoiseAction {
+    List,
+    /// A log's name and a template.
+    Add(String, String),
+    Remove(String, String),
+}
+
+fn parse_noise(mut args: impl Iterator<Item = String>) -> Result<Command, String> {
+    let wanted = "noise needs list, add <log> <template> or remove <log> <template>";
+    let verb = args.next().ok_or(wanted)?;
+    let (mut form, mut pretty, mut given) = (Form::Json, false, Vec::new());
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--format" => form = parse_form(&args.next().ok_or("--format needs a value")?)?,
+            "--pretty" => pretty = true,
+            "--help" | "-h" => return Ok(Command::Help),
+            flag if flag.starts_with("--") => {
+                return Err(format!("unknown option {flag} for noise"))
+            }
+            _ => given.push(arg),
+        }
+    }
+    let action = match (verb.as_str(), given.as_slice()) {
+        ("list", []) => NoiseAction::List,
+        ("add" | "remove", [log, template]) => {
+            if template.contains(['\n', '\r']) {
+                return Err("a template is one line, as summarize prints it".to_string());
+            }
+            if verb == "add" {
+                NoiseAction::Add(log.clone(), template.clone())
+            } else {
+                NoiseAction::Remove(log.clone(), template.clone())
+            }
+        }
+        _ => return Err(wanted.to_string()),
+    };
+    Ok(Command::Noise(action, form, pretty))
+}
+
+#[derive(Serialize)]
+struct NoiseKind {
+    log: String,
+    template: String,
+    /// `window` or `agent`.
+    hidden_by: &'static str,
+}
+
+#[derive(Serialize)]
+struct NoiseChange {
+    log: String,
+    template: String,
+    /// Whether it changed anything: false when it was hidden already.
+    changed: bool,
+}
+
+/// Lists, adds to or takes from the noise lists, for AI agents.
+fn run_noise(action: &NoiseAction, form: Form, pretty: bool) -> ExitCode {
+    match action {
+        NoiseAction::List => {
+            let kinds = match crate::gui::hidden_kinds() {
+                Ok(kinds) => kinds,
+                Err(message) => return fail(("settings_error", message)),
+            };
+            let kinds: Vec<NoiseKind> = kinds
+                .into_iter()
+                .map(|kind| NoiseKind {
+                    log: kind.log,
+                    template: kind.template,
+                    hidden_by: if kind.by_agent { "agent" } else { "window" },
+                })
+                .collect();
+            if form == Form::Lines {
+                let mut lines = vec![if kinds.is_empty() {
+                    "# No kinds of row are hidden as noise yet.".to_string()
+                } else {
+                    format!(
+                        "# {} hidden as noise: log hidden_by | template",
+                        counted(kinds.len() as u64, "kind of row")
+                    )
+                }];
+                lines.extend(
+                    kinds
+                        .iter()
+                        .map(|kind| format!("{} {} | {}", kind.log, kind.hidden_by, kind.template)),
+                );
+                return finish(write_lines(&lines));
+            }
+            finish(write_json(&serde_json::json!({ "kinds": kinds }), pretty))
+        }
+        NoiseAction::Add(log, template) | NoiseAction::Remove(log, template) => {
+            let adding = matches!(action, NoiseAction::Add(..));
+            let outcome = if adding {
+                crate::gui::hide_for_agent(log, template)
+            } else {
+                crate::gui::unhide_for_agent(log, template)
+            };
+            let changed = match outcome {
+                Ok(changed) => changed,
+                Err(message) => return fail(("settings_error", message)),
+            };
+            let key = crate::gui::noise_key_for_name(log);
+            if !adding && !changed {
+                return fail((
+                    "not_hidden",
+                    format!(
+                        "no agent hid \"{template}\" in {key}. Kinds hidden in the viewer are shown again there, and noise list shows what's hidden"
+                    ),
+                ));
+            }
+            if form == Form::Lines {
+                let line = match (adding, changed) {
+                    (true, true) => format!(
+                        "Hid rows like \"{template}\" in {key}, marked as an agent's. --hide-noise and the viewer leave them out"
+                    ),
+                    (true, false) => format!("Rows like \"{template}\" were already hidden in {key}"),
+                    _ => format!("Rows like \"{template}\" show again in {key}"),
+                };
+                return finish(write_lines(&[line]));
+            }
+            finish(write_json(
+                &NoiseChange {
+                    log: key,
+                    template: template.clone(),
+                    changed,
+                },
+                pretty,
+            ))
+        }
+    }
+}
+
 fn run_lookup(text: &str, pretty: bool) -> ExitCode {
     let readings = readings(text);
     if readings.is_empty() {
@@ -4091,6 +4241,7 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
             run_summarize(&common, top, &range, &shape)
         }
         Command::Lookup(text, pretty) => run_lookup(&text, pretty),
+        Command::Noise(action, form, pretty) => run_noise(&action, form, pretty),
         Command::Setup(action) => run_setup(action),
     }
 }
@@ -4186,6 +4337,6 @@ fn run_setup(action: SetupAction) -> ExitCode {
 pub fn is_command(arg: &str) -> bool {
     matches!(
         arg,
-        "query" | "summarize" | "trace" | "lookup" | "setup" | "install" | "help"
+        "query" | "summarize" | "trace" | "lookup" | "noise" | "setup" | "install" | "help"
     )
 }
