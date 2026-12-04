@@ -168,9 +168,15 @@ pub fn current_name(file_name: &str) -> Option<String> {
 
 /// The logs directly in a folder, newest first.
 pub fn logs_in(folder: &Path) -> io::Result<Vec<LogEntry>> {
+    logs_in_where(folder, |_| true)
+}
+
+/// The logs directly in a folder that `keep` takes, newest first. The newest
+/// are kept after `keep` chooses, so the logs it wants are never crowded out.
+pub fn logs_in_where(folder: &Path, keep: impl Fn(&Path) -> bool) -> io::Result<Vec<LogEntry>> {
     let mut logs: Vec<LogEntry> = std::fs::read_dir(folder)?
         .filter_map(Result::ok)
-        .filter(|entry| is_log(&entry.path()))
+        .filter(|entry| is_log(&entry.path()) && keep(&entry.path()))
         .filter_map(|entry| {
             let metadata = entry.metadata().ok().filter(std::fs::Metadata::is_file)?;
             Some(LogEntry {
