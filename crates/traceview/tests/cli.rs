@@ -2429,3 +2429,29 @@ fn an_agent_can_hide_kinds_of_row_and_show_its_own_again() {
     assert_eq!(stderr_code(&broken), "settings_error");
     assert_eq!(std::fs::read_to_string(&settings).unwrap(), "theme = \n");
 }
+
+#[test]
+fn an_agent_can_hide_rows_that_start_a_certain_way() {
+    let app_data = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| traceview_in(app_data.path(), args);
+    let short = run(&["noise", "add", "AppEnforce", "Disk*"]);
+    assert_eq!(stderr_code(&short), "settings_error");
+    assert!(String::from_utf8_lossy(&short.stderr).contains("fewer than 8 characters"));
+    let added = stdout_json(&run(&["noise", "add", "AppEnforce", "Install failed*"]));
+    assert_eq!(added["changed"], true);
+
+    let dir = machines_folder();
+    let json = stdout_json(&run(&[
+        "summarize",
+        dir.path().to_str().unwrap(),
+        "--machines",
+        "--hide-noise",
+    ]));
+    let patterns = json["result"]["problem_patterns"].as_array().unwrap();
+    assert_eq!(patterns.len(), 1, "{patterns:?}");
+    assert_eq!(patterns[0]["template"], "Disk full");
+    assert_eq!(
+        json["result"]["excluded"]["rows"], 2,
+        "1603 on PC1 and 1618 on PC2"
+    );
+}

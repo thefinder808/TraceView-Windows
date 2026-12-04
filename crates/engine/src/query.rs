@@ -12,7 +12,7 @@ use regex::bytes::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io;
 use std::ops::Range;
@@ -53,7 +53,8 @@ pub struct Query {
     /// logs whose entries span lines, such as SCCM's WMI dumps.
     pub first_line: bool,
     /// Row templates, as [`template_of`] makes them. When any are given, only
-    /// rows with one of them match.
+    /// rows with one of them match. One ending in `*` stands for every
+    /// template that starts with the text before it.
     pub templates: Vec<String>,
     /// Templates of rows to leave out, such as the kinds of row someone hid
     /// as noise.
@@ -233,13 +234,89 @@ thread_local! {
     static TEMPLATE: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Kinds of row, as templates: whole ones, and ones ending in `*`, which
+/// stand for every template that starts with the text before it.
+#[derive(Default)]
+struct Kinds {
+    whole: HashSet<String>,
+    starts: Vec<String>,
+}
+
+impl Kinds {
+    fn new(templates: &[String]) -> Self {
+        let mut kinds = Self::default();
+        for template in templates {
+            match template.strip_suffix('*') {
+                Some(start) => kinds.starts.push(start.to_string()),
+                None => {
+                    kinds.whole.insert(template.clone());
+                }
+            }
+        }
+        kinds
+    }
+
+    fn is_empty(&self) -> bool {
+        self.whole.is_empty() && self.starts.is_empty()
+    }
+
+    fn has(&self, template: &str) -> bool {
+        self.whole.contains(template)
+            || self
+                .starts
+                .iter()
+                .any(|start| template.starts_with(start.as_str()))
+    }
+}
+
+/// How many rows of each kind a log has, by template, to say how many a kind
+/// would take in before it's chosen.
+pub fn template_counts(
+    log: &LogFile,
+    control: &Control,
+) -> Result<HashMap<String, usize>, QueryError> {
+    let parts: Vec<HashMap<String, usize>> = (0..log.rows().div_ceil(ROWS_PER_TASK))
+        .into_par_iter()
+        .map_init(
+            || (Vec::new(), Vec::new(), Vec::new()),
+            |(buffer, scratch, template), task| {
+                if control.cancel.load(Ordering::Relaxed) {
+                    return Err(QueryError::Cancelled);
+                }
+                let start = task * ROWS_PER_TASK;
+                let end = (start + ROWS_PER_TASK).min(log.rows());
+                let mut counts: HashMap<String, usize> = HashMap::new();
+                log.read_rows(start..end, buffer, |_, raw, _| {
+                    let text = log.text(raw, scratch);
+                    let kind = template_of(log, text, template);
+                    match counts.get_mut(kind.as_ref()) {
+                        Some(count) => *count += 1,
+                        None => {
+                            counts.insert(kind.into_owned(), 1);
+                        }
+                    }
+                })?;
+                control.rows_done.fetch_add(end - start, Ordering::Relaxed);
+                Ok(counts)
+            },
+        )
+        .collect::<Result<_, QueryError>>()?;
+    let mut all: HashMap<String, usize> = HashMap::new();
+    for part in parts {
+        for (kind, count) in part {
+            *all.entry(kind).or_insert(0) += count;
+        }
+    }
+    Ok(all)
+}
+
 /// A compiled query, ready to test rows.
 pub struct Matcher {
     pattern: Option<Regex>,
     also: Vec<Regex>,
     exclude: Option<Regex>,
-    templates: HashSet<String>,
-    hide_templates: HashSet<String>,
+    templates: Kinds,
+    hide_templates: Kinds,
     min_level: Option<Level>,
     level: Option<Level>,
     component: Option<Vec<u8>>,
@@ -298,8 +375,8 @@ impl Matcher {
             pattern,
             also,
             exclude,
-            templates: query.templates.iter().cloned().collect(),
-            hide_templates: query.hide_templates.iter().cloned().collect(),
+            templates: Kinds::new(&query.templates),
+            hide_templates: Kinds::new(&query.hide_templates),
             min_level: query.min_level,
             level: query.level,
             component: query
@@ -340,8 +417,8 @@ impl Matcher {
     fn passes_template(&self, log: &LogFile, text: &[u8]) -> bool {
         TEMPLATE.with_borrow_mut(|buffer| {
             let template = template_of(log, text, buffer);
-            (self.templates.is_empty() || self.templates.contains(template.as_ref()))
-                && !self.hide_templates.contains(template.as_ref())
+            (self.templates.is_empty() || self.templates.has(&template))
+                && !self.hide_templates.has(&template)
         })
     }
 
@@ -1040,6 +1117,29 @@ mod tests {
             ..text_query("scan")
         };
         assert_eq!(messages(&with_text), ["Scan started at last"]);
+
+        // One ending in * takes in every kind that starts that way.
+        let starting = Query {
+            hide_templates: vec!["Scan started*".to_string()],
+            ..Query::default()
+        };
+        assert_eq!(messages(&starting), ["Update 4 failed with 0x80240022"]);
+        let only_starting = Query {
+            templates: vec![
+                "Update <n>*".to_string(),
+                "Scan started at last".to_string(),
+            ],
+            ..Query::default()
+        };
+        assert_eq!(
+            messages(&only_starting),
+            ["Update 4 failed with 0x80240022", "Scan started at last"]
+        );
+
+        let counts = template_counts(&log, &Control::default()).unwrap();
+        assert_eq!(counts.len(), 3);
+        assert_eq!(counts["Scan started for <n> sources"], 2);
+        assert_eq!(counts["Update <n> failed with <hex>"], 1);
     }
 
     #[test]

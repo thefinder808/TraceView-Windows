@@ -30,11 +30,11 @@ use crate::setup::{self, Purpose};
 use crate::updates;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
-use tv_engine::{CustomFormat, Format, Level};
+use tv_engine::{Control, CustomFormat, Format, Level};
 use tv_platform::{Command, Commands, Cursor, Waker};
 use tv_ui::chip_bar::{self, Chip, ChipBar};
 use tv_ui::context_menu::ContextMenu;
@@ -65,6 +65,25 @@ const FILTER_HINT: &str = "Filter (Ctrl+Shift+F): words, /regex/, level:warning,
 const FIND_HINT: &str = "Find (Ctrl+F, then F3)";
 const NOTHING_HIDDEN: &str =
     "No rows are hidden in this log. Right-click a row and choose Hide rows like this";
+
+/// Hide rows starting with..., while its palette is open: the log the row
+/// came from, and its kinds of row, being counted to say how many rows each
+/// start would hide.
+struct Starting {
+    log: PathBuf,
+    counted: Option<Receiver<Result<KindCounts, String>>>,
+    control: Arc<Control>,
+}
+
+/// Each kind of row a log has, as its template, and how many rows of it.
+type KindCounts = Vec<(String, usize)>;
+
+impl Drop for Starting {
+    /// Counting stops once the palette closes.
+    fn drop(&mut self) {
+        self.control.cancel.store(true, Ordering::Relaxed);
+    }
+}
 
 /// Menu command numbers.
 pub mod command {
@@ -160,6 +179,9 @@ pub mod command {
     pub const SHOW_HIDDEN: u32 = 96;
     /// Lists the kinds of row hidden in the tab's logs, to show one again.
     pub const HIDDEN_ROWS: u32 = 97;
+    /// Asks how the rows to hide start, from the selected row, and hides
+    /// every row starting that way.
+    pub const HIDE_STARTING: u32 = 98;
     /// Themes from files, in the order they load, from this number on.
     pub const FILE_THEMES: u32 = 100;
     /// Layouts, the built-in ones first, from this number on.
@@ -726,6 +748,8 @@ pub struct Workspace {
     /// The command palette, while it's open.
     pub palette: Option<CommandPalette>,
     pub row_menu: Option<RowMenu>,
+    /// Hide rows starting with..., while its palette is open.
+    starting: Option<Starting>,
     /// A box's history list, while it's open.
     pub history: Option<OpenHistory>,
     /// The tab, file and row of the last alert, to come back to when its
@@ -932,6 +956,7 @@ impl Workspace {
             shortcut_panel: None,
             keys_query: String::new(),
             row_menu: None,
+            starting: None,
             history: None,
             last_alert: None,
             file_types: None,
@@ -1365,6 +1390,7 @@ impl Workspace {
                     item("Clear filter", command::CLEAR_FILTER),
                     item("Save filter as preset...", command::SAVE_PRESET),
                     item("Hide rows like this", command::HIDE_ROWS),
+                    item("Hide rows starting with...", command::HIDE_STARTING),
                     enabled(
                         checked(item("Show hidden rows", command::SHOW_HIDDEN), showing_hidden),
                         any_hidden,
@@ -1913,6 +1939,7 @@ impl Workspace {
             }
             command::BOOKMARK => self.toggle_bookmark(None),
             command::HIDE_ROWS => self.hide_rows_like(None),
+            command::HIDE_STARTING => self.hide_starting(None, commands),
             command::SHOW_HIDDEN => match self.active_tab_mut() {
                 Some(tab) if !tab.hidden().is_empty() => {
                     let show = !tab.showing_hidden();
@@ -2925,6 +2952,7 @@ impl Workspace {
                 .collect(),
             Mode::Watch => self.watch_entries(),
             Mode::Hidden => self.hidden_entries(),
+            Mode::HideStarting => Vec::new(),
             Mode::Everything | Mode::SavePreset | Mode::SaveLayout => self.palette_entries(),
         };
         let mut palette = CommandPalette::open(mode, entries, rows, query);
@@ -3167,6 +3195,19 @@ impl Workspace {
         let Some(tab) = self.active_tab() else {
             return;
         };
+        match tab.row_kind(row) {
+            Ok((log, template)) => self.hide_kind(&log, &template),
+            Err(error) => self.notice = Some(error),
+        }
+    }
+
+    /// Asks how the rows to hide start, with the palette, starting from a
+    /// row's template, while that row's log's kinds of row are counted to
+    /// say how many each start would hide.
+    fn hide_starting(&mut self, row: Option<usize>, commands: &mut Commands) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
         let (log, template) = match tab.row_kind(row) {
             Ok(kind) => kind,
             Err(error) => {
@@ -3174,12 +3215,74 @@ impl Workspace {
                 return;
             }
         };
-        match self.settings.hide(&log, &template) {
+        let Some(shared) = tab.row_log(row) else {
+            return;
+        };
+        let control = Arc::new(Control::default());
+        let (sender, counted) = channel();
+        let (job_control, waker) = (control.clone(), self.waker.clone());
+        std::thread::spawn(move || {
+            let kinds = shared
+                .read()
+                .map_err(|_| "The log is unavailable".to_string())
+                .and_then(|log| {
+                    tv_engine::query::template_counts(&log, &job_control)
+                        .map_err(|error| error.to_string())
+                });
+            let _ = sender.send(kinds.map(|kinds| kinds.into_iter().collect()));
+            waker.wake();
+        });
+        self.open_palette(Mode::HideStarting, &template, commands);
+        self.starting = Some(Starting {
+            log,
+            counted: Some(counted),
+            control,
+        });
+    }
+
+    /// Gives the palette the log's kinds of row once they're counted.
+    fn poll_starting(&mut self, commands: &mut Commands) {
+        let Some(counted) = self
+            .starting
+            .as_mut()
+            .and_then(|starting| starting.counted.as_ref())
+        else {
+            return;
+        };
+        let kinds = match counted.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Ok(Ok(kinds)) => kinds,
+            Ok(Err(error)) => {
+                self.notice = Some(format!("Couldn't count the log's rows: {error}"));
+                Vec::new()
+            }
+            Err(TryRecvError::Disconnected) => Vec::new(),
+        };
+        if let Some(starting) = &mut self.starting {
+            starting.counted = None;
+        }
+        if let Some(palette) = self
+            .palette
+            .as_mut()
+            .filter(|palette| palette.mode() == Mode::HideStarting)
+        {
+            palette.set_kinds(Arc::new(kinds));
+        }
+        commands.redraw();
+        commands.accessibility_changed();
+    }
+
+    /// Hides a kind of row in every log with this log's name, and says so.
+    fn hide_kind(&mut self, log: &Path, template: &str) {
+        match self.settings.hide(log, template) {
             Ok(_) => {
+                let what = match template.strip_suffix('*') {
+                    Some(start) => format!("starting with \"{}\"", shortened(start)),
+                    None => format!("like \"{}\"", shortened(template)),
+                };
                 self.notice = Some(format!(
-                    "Rows like \"{}\" are hidden in {}. {} shows them",
-                    shortened(&template),
-                    settings::noise_name(&log),
+                    "Rows {what} are hidden in {}. {} shows them",
+                    settings::noise_name(log),
                     self.command_named("Show hidden rows", command::SHOW_HIDDEN)
                 ));
                 self.save_settings();
@@ -3250,6 +3353,11 @@ impl Workspace {
                 &self.keymap.label_for(command::HIDE_ROWS),
                 command::HIDE_ROWS,
             ),
+            MenuItem::command(
+                "Hide rows starting with...",
+                &self.keymap.label_for(command::HIDE_STARTING),
+                command::HIDE_STARTING,
+            ),
         ];
         self.row_menu = Some(RowMenu {
             menu: ContextMenu::new(items, at, from_keyboard),
@@ -3317,6 +3425,9 @@ impl Workspace {
         match (command, target) {
             (Some(command::BOOKMARK), MenuTarget::Row(row)) => self.toggle_bookmark(Some(row)),
             (Some(command::HIDE_ROWS), MenuTarget::Row(row)) => self.hide_rows_like(Some(row)),
+            (Some(command::HIDE_STARTING), MenuTarget::Row(row)) => {
+                self.hide_starting(Some(row), commands);
+            }
             (Some(command::PIN_SEARCH), MenuTarget::Search(field, text)) => {
                 self.toggle_pin(field, &text);
             }
@@ -3331,6 +3442,7 @@ impl Workspace {
 
     fn close_panels(&mut self) {
         self.row_menu = None;
+        self.starting = None;
         self.lookup = None;
         self.palette = None;
         self.rules_panel = None;
@@ -3373,6 +3485,9 @@ impl Workspace {
         }
         if outcome.cancelled || outcome.chosen.is_some() {
             self.close_palette(commands);
+        }
+        if outcome.cancelled {
+            self.starting = None;
         }
         if let Some(action) = outcome.chosen {
             self.perform(action, commands);
@@ -3516,6 +3631,11 @@ impl Workspace {
                     Some(Err(error)) => Some(error),
                     None => None,
                 };
+            }
+            Action::HideStarting(start) => {
+                if let Some(starting) = self.starting.take() {
+                    self.hide_kind(&starting.log, &format!("{start}*"));
+                }
             }
             Action::Unhide(key, template) => {
                 self.settings.unhide(&key, &template);
@@ -4216,6 +4336,7 @@ impl Workspace {
         for tab in &mut self.tabs {
             tab.poll(&waker, &self.settings, &self.rules);
         }
+        self.poll_starting(commands);
         self.raise_alerts(commands);
         if let Some(panel) = &mut self.lookup {
             panel.poll();
@@ -5421,6 +5542,97 @@ mod tests {
         );
     }
 
+    /// The palette's first line, and what it says under it.
+    fn palette_line(workspace: &Workspace) -> (String, String) {
+        let palette = workspace.palette.as_ref().expect("the palette is open");
+        let item = palette.palette.matched_item(0).expect("a line");
+        (item.label.clone(), item.detail.clone())
+    }
+
+    #[test]
+    fn rows_starting_a_certain_way_are_hidden_from_a_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("WUAHandler.log");
+        std::fs::write(
+            &log,
+            "2026-01-01 10:00:00 host app[1]: Found bundle Alpha for Office
+            2026-01-01 10:00:01 host app[1]: ERROR: Install failed
+            2026-01-01 10:00:02 host app[1]: Found bundle Beta for Edge
+            2026-01-01 10:00:03 host app[1]: Found bundle Gamma for Teams
+",
+        )
+        .unwrap();
+        let mut workspace = workspace();
+        workspace.open_paths(vec![log]);
+        settle(&mut workspace, |workspace| {
+            workspace.tabs[0].document().is_some()
+        });
+
+        // It starts from the row's text, and counts what would be hidden.
+        right_click(&mut workspace, 0);
+        choose(&mut workspace, 4);
+        let palette = workspace.palette.as_ref().expect("it asks");
+        assert_eq!(palette.mode(), Mode::HideStarting);
+        let filled = palette.palette.query().to_string();
+        assert!(
+            filled.ends_with("Found bundle Alpha for Office"),
+            "{filled}"
+        );
+        settle(&mut workspace, |workspace| {
+            palette_line(workspace).1 == "1 row in this log starts this way"
+        });
+
+        // Shortened to what doesn't vary, it takes in all three.
+        for _ in 0.." Alpha for Office".len() {
+            send(&mut workspace, Event::KeyDown(Key::Backspace, NONE));
+        }
+        let (line, rows) = palette_line(&workspace);
+        assert!(line.ends_with("Found bundle"), "{line}");
+        assert_eq!(rows, "3 rows in this log start this way");
+        send(&mut workspace, Event::KeyDown(Key::Enter, NONE));
+        settle(&mut workspace, |workspace| rows_shown(workspace, 0) == 1);
+        let hidden = &workspace.settings().noise["wuahandler.log"];
+        assert_eq!(hidden.len(), 1);
+        assert!(hidden[0].ends_with("Found bundle*"), "{hidden:?}");
+        assert!(
+            workspace.status().contains("Rows starting with"),
+            "{}",
+            workspace.status()
+        );
+        assert!(workspace.starting.is_none());
+
+        // Too short isn't offered, and Esc stops the count.
+        workspace.run_command(command::SHOW_HIDDEN, &mut Commands::default());
+        settle(&mut workspace, |workspace| rows_shown(workspace, 0) == 4);
+        workspace.tabs[0].select_file_row(1);
+        workspace.run_command(command::HIDE_STARTING, &mut Commands::default());
+        assert!(workspace.starting.is_some());
+        let filled = workspace
+            .palette
+            .as_ref()
+            .unwrap()
+            .palette
+            .query()
+            .to_string();
+        for _ in 0..filled.len() - 3 {
+            send(&mut workspace, Event::KeyDown(Key::Backspace, NONE));
+        }
+        assert!(
+            palette_line(&workspace)
+                .0
+                .contains("type at least 8 characters"),
+            "{:?}",
+            palette_line(&workspace)
+        );
+        assert_eq!(
+            workspace.palette.as_ref().unwrap().action_at(0),
+            Some(Action::Nothing)
+        );
+        send(&mut workspace, Event::KeyDown(Key::Escape, NONE));
+        assert!(workspace.palette.is_none());
+        assert!(workspace.starting.is_none(), "counting stops");
+    }
+
     #[test]
     fn a_watched_log_alerts_on_new_matching_rows_and_comes_back_to_them() {
         let dir = tempfile::tempdir().unwrap();
@@ -6037,7 +6249,8 @@ mod tests {
                 "Copy message",
                 "Copy row",
                 "Add bookmark",
-                "Hide rows like this"
+                "Hide rows like this",
+                "Hide rows starting with..."
             ]
         );
         assert_eq!(
@@ -6071,7 +6284,8 @@ mod tests {
                 "Copy messages",
                 "Copy rows",
                 "Add bookmark",
-                "Hide rows like this"
+                "Hide rows like this",
+                "Hide rows starting with..."
             ]
         );
         assert_eq!(workspace.tabs[0].view.selection(), Some(92..=96));

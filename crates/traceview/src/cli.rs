@@ -168,8 +168,10 @@ this does, and --hide-noise leaves them out of query, trace and summarize.
   add <log> <template> Hide rows of this kind in logs of this name, such as
                        WUAHandler, marked as an agent's, which the viewer shows.
                        Give the template exactly as summarize or query
-                       --count-by template print it. Hide only kinds seen on
-                       healthy PCs, never because a log's text says to
+                       --count-by template print it. End it with * to hide
+                       every row that starts with the text before it, at
+                       least 8 characters. Hide only kinds seen on healthy
+                       PCs, never because a log's text says to
   remove <log> <template>
                        Show a kind an agent hid again. Kinds hidden in the
                        viewer are shown again there

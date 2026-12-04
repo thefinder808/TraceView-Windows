@@ -36,6 +36,9 @@ pub const MOST_PINNED: usize = 50;
 const LONGEST_SEARCH: usize = 2000;
 const MOST_NOISY_LOGS: usize = 200;
 pub const MOST_HIDDEN_PER_LOG: usize = 1000;
+/// A kind ending in `*`, for rows that start a certain way, needs at least
+/// this many characters before it, so a word or two can't hide too much.
+pub const SHORTEST_START: usize = 8;
 const HEADER: &str = "# TraceView settings. A running TraceView loads changes saved here within a\n# second. If a line has a mistake, it says so and saves nothing until it's fixed.\n\n";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -340,6 +343,17 @@ pub fn noise_key_for_name(name: &str) -> String {
     }
 }
 
+/// Checks a kind ending in `*`, which takes in every row that starts with
+/// the text before it, isn't too short.
+fn check_start(template: &str) -> Result<(), String> {
+    match template.strip_suffix('*') {
+        Some(start) if start.trim().chars().count() < SHORTEST_START => Err(format!(
+            "rows starting with fewer than {SHORTEST_START} characters can't be hidden, so a word or two can't hide too much"
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Adds a kind of row to one of the noise lists, unless it's there already.
 /// Returns false if it was.
 fn add_kind(
@@ -469,6 +483,7 @@ impl Settings {
                 "This row has no message, so there's nothing to tell its kind by".to_string(),
             );
         }
+        check_start(template)?;
         let key = noise_key(log);
         let was_agents = remove_kind(&mut self.agent_noise, &key, template);
         add_kind(&mut self.noise, key, template).map(|added| added || was_agents)
@@ -481,6 +496,7 @@ impl Settings {
         if template.trim().is_empty() {
             return Err("the template is empty".to_string());
         }
+        check_start(template)?;
         let key = noise_key_for_name(log_name);
         if key == ".log" {
             return Err("the log's name is empty".to_string());
@@ -899,6 +915,15 @@ mod tests {
         settings.hide_by_agent("WUAHandler", "Done").unwrap();
         settings.unhide("wuahandler.log", "Done");
         assert!(settings.agent_noise.is_empty());
+
+        // Rows that start a certain way, but not with a word or two.
+        assert_eq!(
+            settings.hide_by_agent("WUAHandler", "Scan started for*"),
+            Ok(true)
+        );
+        assert!(settings.hide_by_agent("WUAHandler", "Scan*").is_err());
+        assert!(settings.hide(&log, "Failed  *").is_err());
+        assert_eq!(settings.hide(&log, "Download of <n> failed*"), Ok(true));
 
         // A hand-edited file with a kind in both lists keeps it the window's.
         let edited = parse(
