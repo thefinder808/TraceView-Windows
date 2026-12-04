@@ -2,7 +2,9 @@
 
 Each release's changes, newest first. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.19.0
+
+Cheaper AI log analysis: `--logs` reads only the logs a question needs, `query --fold` turns a retry loop into one line, and an AI agent can keep its own noise list with `traceview noise`, which TraceView marks for you to check. Hide rows starting with... hides rows whose end varies, such as an update's title. Still a beta, tested on Windows 11.
 
 **Viewer**
 
