@@ -4,7 +4,7 @@
 
 use super::columns::{self, Column, ColumnSpec, LogKind};
 use super::columns_panel::ColumnsPanel;
-use super::command_palette::{Action, CommandPalette, Mode};
+use super::command_palette::{Action, CommandPalette, Counted, Mode};
 use super::details::PANE_HEIGHT;
 use super::fonts::{self, Spacing, Target as FontTarget, LOG_SIZES};
 use super::fonts_panel::{FontsPanel, FontsResponse, Item as FontItem};
@@ -71,12 +71,9 @@ const NOTHING_HIDDEN: &str =
 /// start would hide.
 struct Starting {
     log: PathBuf,
-    counted: Option<Receiver<Result<KindCounts, String>>>,
+    counted: Option<Receiver<Result<Counted, String>>>,
     control: Arc<Control>,
 }
-
-/// Each kind of row a log has, as its template, and how many rows of it.
-type KindCounts = Vec<(String, usize)>;
 
 impl Drop for Starting {
     /// Counting stops once the palette closes.
@@ -1938,7 +1935,7 @@ impl Workspace {
                 }
             }
             command::BOOKMARK => self.toggle_bookmark(None),
-            command::HIDE_ROWS => self.hide_rows_like(None),
+            command::HIDE_ROWS => self.hide_rows_like(None, commands),
             command::HIDE_STARTING => self.hide_starting(None, commands),
             command::SHOW_HIDDEN => match self.active_tab_mut() {
                 Some(tab) if !tab.hidden().is_empty() => {
@@ -3191,11 +3188,15 @@ impl Workspace {
     /// Hides every row of the same kind as one row of the active tab, in each
     /// log with that row's log's name: the row given, in the file or merged
     /// timeline, or else the selected one.
-    fn hide_rows_like(&mut self, row: Option<usize>) {
+    fn hide_rows_like(&mut self, row: Option<usize>, commands: &mut Commands) {
         let Some(tab) = self.active_tab() else {
             return;
         };
         match tab.row_kind(row) {
+            // A list reads a kind ending in * as every row starting with
+            // what's before it, so the start is asked about first, with how
+            // many rows it takes in, rather than taking in more unseen.
+            Ok((_, template)) if template.ends_with('*') => self.hide_starting(row, commands),
             Ok((log, template)) => self.hide_kind(&log, &template),
             Err(error) => self.notice = Some(error),
         }
@@ -3221,15 +3222,23 @@ impl Workspace {
         let control = Arc::new(Control::default());
         let (sender, counted) = channel();
         let (job_control, waker) = (control.clone(), self.waker.clone());
+        // Any start is at least this long, so only kinds starting as the row
+        // does need counting, which keeps a log of mostly different rows small.
+        let from: String = template.chars().take(settings::SHORTEST_START).collect();
         std::thread::spawn(move || {
-            let kinds = shared
+            let counted = shared
                 .read()
                 .map_err(|_| "The log is unavailable".to_string())
                 .and_then(|log| {
-                    tv_engine::query::template_counts(&log, &job_control)
+                    tv_engine::query::template_counts(&log, &from, &job_control)
                         .map_err(|error| error.to_string())
+                })
+                .map(|counted| Counted {
+                    kinds: counted.counts.into_iter().collect(),
+                    partial: counted.partial,
+                    from,
                 });
-            let _ = sender.send(kinds.map(|kinds| kinds.into_iter().collect()));
+            let _ = sender.send(counted);
             waker.wake();
         });
         self.open_palette(Mode::HideStarting, &template, commands);
@@ -3254,9 +3263,9 @@ impl Workspace {
             Ok(Ok(kinds)) => kinds,
             Ok(Err(error)) => {
                 self.notice = Some(format!("Couldn't count the log's rows: {error}"));
-                Vec::new()
+                Counted::default()
             }
-            Err(TryRecvError::Disconnected) => Vec::new(),
+            Err(TryRecvError::Disconnected) => Counted::default(),
         };
         if let Some(starting) = &mut self.starting {
             starting.counted = None;
@@ -3424,7 +3433,9 @@ impl Workspace {
     ) {
         match (command, target) {
             (Some(command::BOOKMARK), MenuTarget::Row(row)) => self.toggle_bookmark(Some(row)),
-            (Some(command::HIDE_ROWS), MenuTarget::Row(row)) => self.hide_rows_like(Some(row)),
+            (Some(command::HIDE_ROWS), MenuTarget::Row(row)) => {
+                self.hide_rows_like(Some(row), commands);
+            }
             (Some(command::HIDE_STARTING), MenuTarget::Row(row)) => {
                 self.hide_starting(Some(row), commands);
             }
@@ -5631,6 +5642,46 @@ mod tests {
         send(&mut workspace, Event::KeyDown(Key::Escape, NONE));
         assert!(workspace.palette.is_none());
         assert!(workspace.starting.is_none(), "counting stops");
+    }
+
+    #[test]
+    fn a_row_ending_in_a_star_asks_how_its_rows_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("Cleanup.log");
+        std::fs::write(
+            &log,
+            "2026-01-01 10:00:00 host app[1]: Removing every file matching *
+            2026-01-01 10:00:01 host app[1]: Removing every file matching old.tmp
+            2026-01-01 10:00:02 host app[1]: Kept the rest
+",
+        )
+        .unwrap();
+        let mut workspace = workspace();
+        workspace.open_paths(vec![log]);
+        settle(&mut workspace, |workspace| {
+            workspace.tabs[0].document().is_some()
+        });
+        // Hide rows like this would take in more than the row's kind, so it
+        // asks first, saying how many rows that is.
+        right_click(&mut workspace, 0);
+        choose(&mut workspace, 3);
+        let palette = workspace.palette.as_ref().expect("it asks");
+        assert_eq!(palette.mode(), Mode::HideStarting);
+        settle(&mut workspace, |workspace| {
+            palette_line(workspace).1 == "2 rows in this log start this way"
+        });
+        assert!(workspace.settings().noise.is_empty(), "nothing hidden yet");
+
+        // A start that doesn't begin as the row does wasn't counted.
+        let filled = workspace.palette.as_ref().unwrap().palette.query().len();
+        for _ in 0..filled {
+            send(&mut workspace, Event::KeyDown(Key::Backspace, NONE));
+        }
+        type_text(&mut workspace, "Something else entirely");
+        assert_eq!(
+            palette_line(&workspace).1,
+            "Not counted, as it doesn't start as the row does"
+        );
     }
 
     #[test]

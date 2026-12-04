@@ -64,6 +64,17 @@ pub enum Mode {
     HideStarting,
 }
 
+/// A log's kinds of row starting as a row does, counted for Hide rows
+/// starting with..., and how many rows of each.
+#[derive(Debug, Default)]
+pub struct Counted {
+    pub kinds: Vec<(String, usize)>,
+    /// Some kinds weren't counted, as a log had too many.
+    pub partial: bool,
+    /// How every kind counted starts: the row's first few characters.
+    pub from: String,
+}
+
 /// What happened, for the workspace to act on.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Outcome {
@@ -77,7 +88,7 @@ pub struct Outcome {
 pub struct CommandPalette {
     /// For [`Mode::HideStarting`], how many rows of each kind the log has,
     /// once counted, to say how many would be hidden.
-    kinds: Option<Arc<Vec<(String, usize)>>>,
+    kinds: Option<Arc<Counted>>,
     pub palette: Palette,
     mode: Mode,
     /// What each listed item does, by its id.
@@ -117,7 +128,7 @@ impl CommandPalette {
 
     /// Takes in the log's kinds of row once they're counted, to say how many
     /// rows start with what's typed.
-    pub fn set_kinds(&mut self, kinds: Arc<Vec<(String, usize)>>) {
+    pub fn set_kinds(&mut self, kinds: Arc<Counted>) {
         self.kinds = Some(kinds);
         self.refresh();
     }
@@ -252,10 +263,12 @@ impl CommandPalette {
             }
             Mode::HideStarting => {
                 let start = query.trim().trim_end_matches('*').trim_end();
+                // Labels show what's typed as it is, as the palette lists
+                // only lines whose label matches it.
                 if start.chars().count() < SHORTEST_START {
                     vec![(
                         PaletteItem::new(
-                            &format!("{start}: type at least {SHORTEST_START} characters"),
+                            &format!("{query}: type at least {SHORTEST_START} characters"),
                             "",
                             "",
                             0,
@@ -265,23 +278,30 @@ impl CommandPalette {
                 } else {
                     let rows = match &self.kinds {
                         None => "Counting this log's rows...".to_string(),
-                        Some(kinds) => {
-                            let rows: usize = kinds
+                        // Only kinds starting as the row does were counted.
+                        Some(counted) if !start.starts_with(counted.from.as_str()) => {
+                            "Not counted, as it doesn't start as the row does".to_string()
+                        }
+                        Some(counted) => {
+                            let rows: usize = counted
+                                .kinds
                                 .iter()
                                 .filter(|(kind, _)| kind.starts_with(start))
                                 .map(|(_, count)| count)
                                 .sum();
+                            let at_least = if counted.partial { "At least " } else { "" };
                             match rows {
-                                1 => "1 row in this log starts this way".to_string(),
-                                rows => {
-                                    format!("{} rows in this log start this way", with_commas(rows))
-                                }
+                                1 => format!("{at_least}1 row in this log starts this way"),
+                                rows => format!(
+                                    "{at_least}{} rows in this log start this way",
+                                    with_commas(rows)
+                                ),
                             }
                         }
                     };
                     vec![(
                         PaletteItem::new(
-                            &format!("Hide rows starting with: {start}"),
+                            &format!("Hide rows starting with: {query}"),
                             &rows,
                             "Enter",
                             0,

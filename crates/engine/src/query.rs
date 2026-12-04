@@ -269,13 +269,36 @@ impl Kinds {
     }
 }
 
-/// How many rows of each kind a log has, by template, to say how many a kind
-/// would take in before it's chosen.
+/// Kinds of row a count keeps at most, so a log whose rows nearly all differ,
+/// such as one full of paths, can't fill memory.
+pub const MOST_COUNTED_KINDS: usize = 100_000;
+
+/// How many rows of each kind a log has, of the kinds starting some way.
+#[derive(Debug, Default)]
+pub struct KindCounts {
+    pub counts: HashMap<String, usize>,
+    /// Some kinds weren't counted, as there were more than the most kept.
+    pub partial: bool,
+}
+
+/// How many rows of each kind whose template starts with `starting` a log
+/// has, to say how many a start would take in before it's chosen. At most
+/// [`MOST_COUNTED_KINDS`] kinds are kept.
 pub fn template_counts(
     log: &LogFile,
+    starting: &str,
     control: &Control,
-) -> Result<HashMap<String, usize>, QueryError> {
-    let parts: Vec<HashMap<String, usize>> = (0..log.rows().div_ceil(ROWS_PER_TASK))
+) -> Result<KindCounts, QueryError> {
+    counts_up_to(log, starting, MOST_COUNTED_KINDS, control)
+}
+
+fn counts_up_to(
+    log: &LogFile,
+    starting: &str,
+    most: usize,
+    control: &Control,
+) -> Result<KindCounts, QueryError> {
+    let parts: Vec<KindCounts> = (0..log.rows().div_ceil(ROWS_PER_TASK))
         .into_par_iter()
         .map_init(
             || (Vec::new(), Vec::new(), Vec::new()),
@@ -285,26 +308,39 @@ pub fn template_counts(
                 }
                 let start = task * ROWS_PER_TASK;
                 let end = (start + ROWS_PER_TASK).min(log.rows());
-                let mut counts: HashMap<String, usize> = HashMap::new();
+                let mut part = KindCounts::default();
                 log.read_rows(start..end, buffer, |_, raw, _| {
                     let text = log.text(raw, scratch);
                     let kind = template_of(log, text, template);
-                    match counts.get_mut(kind.as_ref()) {
+                    if !kind.starts_with(starting) {
+                        return;
+                    }
+                    let room = part.counts.len() < most;
+                    match part.counts.get_mut(kind.as_ref()) {
                         Some(count) => *count += 1,
-                        None => {
-                            counts.insert(kind.into_owned(), 1);
+                        None if room => {
+                            part.counts.insert(kind.into_owned(), 1);
                         }
+                        None => part.partial = true,
                     }
                 })?;
                 control.rows_done.fetch_add(end - start, Ordering::Relaxed);
-                Ok(counts)
+                Ok(part)
             },
         )
         .collect::<Result<_, QueryError>>()?;
-    let mut all: HashMap<String, usize> = HashMap::new();
+    let mut all = KindCounts::default();
     for part in parts {
-        for (kind, count) in part {
-            *all.entry(kind).or_insert(0) += count;
+        all.partial |= part.partial;
+        for (kind, count) in part.counts {
+            let room = all.counts.len() < most;
+            match all.counts.get_mut(&kind) {
+                Some(total) => *total += count,
+                None if room => {
+                    all.counts.insert(kind, count);
+                }
+                None => all.partial = true,
+            }
         }
     }
     Ok(all)
@@ -1136,10 +1172,18 @@ mod tests {
             ["Update 4 failed with 0x80240022", "Scan started at last"]
         );
 
-        let counts = template_counts(&log, &Control::default()).unwrap();
-        assert_eq!(counts.len(), 3);
-        assert_eq!(counts["Scan started for <n> sources"], 2);
-        assert_eq!(counts["Update <n> failed with <hex>"], 1);
+        let all = template_counts(&log, "", &Control::default()).unwrap();
+        assert_eq!(all.counts.len(), 3);
+        assert_eq!(all.counts["Scan started for <n> sources"], 2);
+        assert_eq!(all.counts["Update <n> failed with <hex>"], 1);
+        assert!(!all.partial);
+        // Only kinds starting the way asked for are counted, and at most so
+        // many, saying when some weren't.
+        let scans = template_counts(&log, "Scan started", &Control::default()).unwrap();
+        assert_eq!(scans.counts.len(), 2);
+        let capped = counts_up_to(&log, "", 1, &Control::default()).unwrap();
+        assert_eq!(capped.counts.len(), 1);
+        assert!(capped.partial);
     }
 
     #[test]

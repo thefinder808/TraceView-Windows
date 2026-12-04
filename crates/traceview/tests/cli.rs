@@ -2455,3 +2455,39 @@ fn an_agent_can_hide_rows_that_start_a_certain_way() {
         "1603 on PC1 and 1618 on PC2"
     );
 }
+
+#[test]
+fn names_with_dots_and_templates_with_dashes_are_taken_as_given() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("setupapi.dev.log"),
+        sccm_row("Device installed", 20, 1),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("setupapi.app.log"),
+        sccm_row("App installed", 20, 1),
+    )
+    .unwrap();
+    let path = dir.path().to_str().unwrap();
+    let json = stdout_json(&traceview(&["query", path, "--logs", "setupapi.dev"]));
+    assert_eq!(json["result"]["rows"][0]["message"], "Device installed");
+    assert_eq!(json["result"]["total_matches"], 1);
+
+    let app_data = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| traceview_in(app_data.path(), args);
+    let added = stdout_json(&run(&["noise", "add", "setupapi.dev", "Device installed"]));
+    assert_eq!(added["log"], "setupapi.dev.log");
+    let separator = stdout_json(&run(&[
+        "noise",
+        "add",
+        "CAS",
+        "-------- Scan cycle --------",
+    ]));
+    assert_eq!(separator["template"], "-------- Scan cycle --------");
+    let json = stdout_json(&run(&["query", path, "--hide-noise"]));
+    assert_eq!(
+        json["result"]["total_matches"], 1,
+        "the device row is hidden"
+    );
+}
