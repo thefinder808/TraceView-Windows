@@ -610,6 +610,9 @@ A new look, planned in mockups and built in steps:
 
 The bars above and below the log stay no taller than before, so as many rows show. Classic stays the theme for light mode, and the window frame stays Windows' own.
 
+- **Level tags** sit behind ERR and WARN on rows in their severity colors. Two theme colors, `error_label` and `warning_label`, give a stronger shade of the row, and each is tested at 4.5 to 1 against the row's text. Selected, found and ruled rows have their own colors and no tag, and a contrast theme has no fills to spare. Critical rows are already the strongest color, so they go without.
+- **Dates are dimmer than times** on uncolored rows, in the row number's color, since the time of day is what changes from row to row. Colored rows keep one color, for their contrast.
+
 ## Milestones
 
 | Milestone | Delivers | Done when |
