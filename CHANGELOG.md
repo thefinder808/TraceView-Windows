@@ -17,6 +17,7 @@ Each release's changes, newest first. Versions follow [Semantic Versioning](http
 - The details pane names each field, with the level as a tag, and has buttons for its row: Copy message, Add bookmark (or Remove bookmark) and Hide rows like this. In a wide window, what an error code means shows in a card beside the message.
 - The start page has a larger title, rounded buttons and its list in a card, and an Open event log... button beside Open folder.
 - A folder's logs show as a table of errors, warnings, rows, size and when each was last written, and can be sorted with the most errors first. The line under the folder's name counts its logs with errors, with warnings only, and clean.
+- The command palette has rounded corners, and when it's opened for something else, such as Hide rows starting with or Open event log, a tag at its top says what it's for.
 - Theme files can set the tags' colors, `error_label` and `warning_label`. A file that doesn't set them gets its base theme's. The Light theme's warning text is a little darker, so its tag is as readable as its row.
 
 ## 0.19.0

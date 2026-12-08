@@ -27,6 +27,13 @@ const GAP: f32 = 16.0;
 const MIN_DETAIL_WIDTH: f32 = 24.0;
 const UI_LEFT: TextStyle = TextStyle::new(FontRole::Ui, Align::Left);
 const UI_RIGHT: TextStyle = TextStyle::new(FontRole::Ui, Align::Right);
+const STRONG: TextStyle = TextStyle::new(FontRole::UiStrong, Align::Left);
+/// The row above the field that names what the palette is for, when it has
+/// a title.
+pub const TITLE_HEIGHT: f32 = 24.0;
+/// Room either side of the title in its tag.
+const TAG_PADDING: f32 = 8.0;
+const RADIUS: f32 = 10.0;
 
 // Fuzzy match scoring. Every matched character scores, more at the start of a
 // word or straight after the previous match. Gaps between matches cost a
@@ -252,12 +259,17 @@ struct Found {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Layout {
     rect: Rect,
+    /// The title's row, empty without one.
+    title: Rect,
     field: Rect,
     list: Rect,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Palette {
+    /// What the palette is for, named in a tag above the field, as in Hide
+    /// rows starting with. The everyday palette has none.
+    title: Option<String>,
     field: TextField,
     items: Vec<PaletteItem>,
     /// The items matching the query, best first.
@@ -278,6 +290,26 @@ impl Palette {
         };
         palette.refilter();
         palette
+    }
+
+    /// Names what the palette is for in a tag above the field, or takes the
+    /// tag away.
+    pub fn set_title(&mut self, title: Option<&str>) {
+        self.title = title.map(str::to_string);
+    }
+
+    /// What the palette is for, if it says.
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
+    }
+
+    /// The height of the title's row, if there's a title.
+    fn title_height(&self) -> f32 {
+        if self.title.is_some() {
+            TITLE_HEIGHT
+        } else {
+            0.0
+        }
     }
 
     /// Replaces the items, keeping the query.
@@ -347,7 +379,7 @@ impl Palette {
     }
 
     fn list_top(&self) -> f32 {
-        self.area.top + OFFSET + PADDING + FIELD_HEIGHT + PADDING
+        self.area.top + OFFSET + self.title_height() + PADDING + FIELD_HEIGHT + PADDING
     }
 
     /// How many rows the area has room for, up to the most the palette shows.
@@ -366,11 +398,23 @@ impl Palette {
         let width = WIDTH.min(area.width() - 2.0 * MARGIN).max(0.0);
         let left = area.left + (area.width() - width) / 2.0;
         let top = area.top + OFFSET;
+        let title_height = self.title_height();
+        let title = if title_height > 0.0 {
+            Rect::new(
+                left + PADDING,
+                top + PADDING,
+                left + width - PADDING,
+                top + title_height,
+            )
+        } else {
+            Rect::default()
+        };
+        let field_top = top + title_height + PADDING;
         let field = Rect::new(
             left + PADDING,
-            top + PADDING,
+            field_top,
             left + width - PADDING,
-            top + PADDING + FIELD_HEIGHT,
+            field_top + FIELD_HEIGHT,
         );
         let list_top = self.list_top();
         let rows = self.rows();
@@ -387,6 +431,7 @@ impl Palette {
         };
         Layout {
             rect: Rect::new(left, top, left + width, bottom),
+            title,
             field,
             list,
         }
@@ -557,16 +602,33 @@ impl Palette {
     pub fn draw(&mut self, canvas: &mut dyn Canvas, theme: &Theme, placeholder: &str) -> Point {
         let layout = self.layout();
         let rect = layout.rect;
-        canvas.fill_rect(
+        canvas.fill_rounded(
             Rect::new(
                 rect.left - 1.0,
                 rect.top - 1.0,
                 rect.right + 1.0,
                 rect.bottom + 1.0,
             ),
+            RADIUS + 1.0,
             theme.border,
         );
-        canvas.fill_rect(rect, theme.panel_background);
+        canvas.fill_rounded(rect, RADIUS, theme.panel_background);
+        // The title as a tag, in the active chip's colors.
+        if let Some(title) = &self.title {
+            let row = layout.title;
+            let width = canvas.text_width(title, FontRole::UiStrong) + 2.0 * TAG_PADDING;
+            let tag = Rect::new(
+                row.left,
+                row.top,
+                (row.left + width).min(row.right),
+                row.bottom,
+            );
+            canvas.fill_rounded(tag, 5.0, theme.chip_active_background);
+            let text = Rect::new(tag.left + TAG_PADDING, tag.top, tag.right, tag.bottom);
+            canvas.push_clip(tag);
+            canvas.text(title, text, STRONG, theme.chip_active_text);
+            canvas.pop_clip();
+        }
         let caret = self.field.draw(canvas, layout.field, theme, true, "");
         if self.field.text().is_empty() {
             let field = layout.field;
@@ -593,7 +655,13 @@ impl Palette {
         let item = &self.items[found.item];
         let lit = index == self.selected;
         if lit {
-            canvas.fill_rect(row, theme.hover_background);
+            let fill = Rect::new(
+                row.left + 4.0,
+                row.top + 1.0,
+                row.right - 4.0,
+                row.bottom - 1.0,
+            );
+            canvas.fill_rounded(fill, 5.0, theme.hover_background);
         }
         // Text on the highlight takes its own color where the theme has one.
         let secondary = if lit {
@@ -858,6 +926,42 @@ mod tests {
         (0..palette.match_count())
             .map(|index| palette.matched_item(index).unwrap().label.as_str())
             .collect()
+    }
+
+    #[test]
+    fn a_title_names_the_palette_in_a_tag_above_the_field() {
+        let plain = opened(items());
+        let mut titled = Palette::new(items());
+        titled.set_title(Some("Hide rows starting with"));
+        titled.arrange(AREA);
+        assert_eq!(titled.title(), Some("Hide rows starting with"));
+        assert_eq!(
+            titled.field_rect().top,
+            plain.field_rect().top + TITLE_HEIGHT,
+            "the field moves down a row"
+        );
+        assert_eq!(
+            titled.match_rect(0).unwrap().top,
+            plain.match_rect(0).unwrap().top + TITLE_HEIGHT
+        );
+        let theme = Theme::CLASSIC;
+        let mut canvas = RecordingCanvas::new();
+        titled.draw(&mut canvas, &theme, "");
+        assert!(canvas
+            .ops
+            .iter()
+            .any(|op| matches!(op, DrawOp::Rounded(tag, _, color)
+                if *color == theme.chip_active_background && tag.bottom <= titled.field_rect().top)));
+        assert!(canvas.ops.iter().any(|op| matches!(op,
+            DrawOp::Text(text, _, style, color)
+                if text == "Hide rows starting with"
+                    && *style == STRONG
+                    && *color == theme.chip_active_text)));
+        assert!(canvas.clips_balance());
+
+        // Taking it away puts the field back.
+        titled.set_title(None);
+        assert_eq!(titled.field_rect(), plain.field_rect());
     }
 
     fn center(rect: Rect) -> Point {
