@@ -91,6 +91,10 @@ pub struct Theme {
     pub error_text: Color,
     pub critical_row: Color,
     pub critical_text: Color,
+    /// The tags behind ERR and WARN in the level column: a stronger shade of
+    /// the row, under the row's own text, so a level stands out in a scan.
+    pub error_label: Color,
+    pub warning_label: Color,
     pub notice_text: Color,
     pub debug_text: Color,
 
@@ -154,6 +158,8 @@ impl Theme {
         error_text: Color::rgb(0x000000),
         critical_row: Color::rgb(0xFF7070),
         critical_text: Color::rgb(0x000000),
+        error_label: Color::rgb(0xFF8080),
+        warning_label: Color::rgb(0xF5DC50),
         notice_text: Color::rgb(0x0A4FA0),
         debug_text: Color::rgb(0x666666),
         accent: Color::rgb(0x0A64C8),
@@ -205,6 +211,8 @@ impl Theme {
         error_text: Color::rgb(0x9B1D14),
         critical_row: Color::rgb(0xEFDEDE),
         critical_text: Color::rgb(0x9B1D14),
+        error_label: Color::rgb(0xF2D3D1),
+        warning_label: Color::rgb(0xEEE2C6),
         notice_text: Color::rgb(0x0066CC),
         debug_text: Color::rgb(0x767676),
         accent: Color::rgb(0x0066CC),
@@ -256,6 +264,8 @@ impl Theme {
         error_text: Color::rgb(0xFF6961),
         critical_row: Color::rgb(0x3D1F1D),
         critical_text: Color::rgb(0xFF6961),
+        error_label: Color::rgb(0x48231F),
+        warning_label: Color::rgb(0x47421F),
         notice_text: Color::rgb(0x7EB6FF),
         debug_text: Color::rgb(0x858587),
         accent: Color::rgb(0x4A9EFF),
@@ -302,11 +312,13 @@ impl Theme {
         selected_row: Color::rgb(0xCCE4FF),
         selected_text: Color::rgb(0x1D1D1F),
         warning_row: Color::rgb(0xFFF3E0),
-        warning_text: Color::rgb(0x996300),
+        warning_text: Color::rgb(0x8A5900),
         error_row: Color::rgb(0xFFEDEC),
         error_text: Color::rgb(0xB82828),
         critical_row: Color::rgb(0xFFE4E2),
         critical_text: Color::rgb(0xC5221F),
+        error_label: Color::rgb(0xFFD9D6),
+        warning_label: Color::rgb(0xFFE4BF),
         notice_text: Color::rgb(0x0072EF),
         debug_text: Color::rgb(0x767679),
         accent: Color::rgb(0x007AFF),
@@ -358,6 +370,8 @@ impl Theme {
         error_text: Color::rgb(0xFF4070),
         critical_row: Color::rgb(0x3F0C1E),
         critical_text: Color::rgb(0xFF4070),
+        error_label: Color::rgb(0x42102A),
+        warning_label: Color::rgb(0x403A15),
         notice_text: Color::rgb(0x00D4FF),
         debug_text: Color::rgb(0x797991),
         accent: Color::rgb(0x00D4FF),
@@ -398,7 +412,7 @@ impl Theme {
         primary_text: Color::rgb(0xE8EAED),
         secondary_text: Color::rgb(0xA3ABB5),
         tertiary_text: Color::rgb(0x8A939E),
-        timestamp_text: Color::rgb(0x8A939E),
+        timestamp_text: Color::rgb(0xB9C0C8),
         component_text: Color::rgb(0xB9C0C8),
         placeholder_text: Color::rgb(0x7F8893),
         selected_row: Color::rgb(0x1F3B60),
@@ -409,6 +423,8 @@ impl Theme {
         error_text: Color::rgb(0xFF8A8A),
         critical_row: Color::rgb(0x44191D),
         critical_text: Color::rgb(0xFFC9C9),
+        error_label: Color::rgb(0x44191D),
+        warning_label: Color::rgb(0x3A2F12),
         notice_text: Color::rgb(0x7AB4FF),
         debug_text: Color::rgb(0x8A939E),
         accent: Color::rgb(0x7AB4FF),
@@ -449,7 +465,7 @@ impl Theme {
         primary_text: Color::rgb(0x1B1F24),
         secondary_text: Color::rgb(0x56606B),
         tertiary_text: Color::rgb(0x66707B),
-        timestamp_text: Color::rgb(0x66707B),
+        timestamp_text: Color::rgb(0x3D4550),
         component_text: Color::rgb(0x56606B),
         placeholder_text: Color::rgb(0x8F98A3),
         selected_row: Color::rgb(0x0A64D8),
@@ -460,6 +476,8 @@ impl Theme {
         error_text: Color::rgb(0xA1161B),
         critical_row: Color::rgb(0xFBD9D9),
         critical_text: Color::rgb(0xA1161B),
+        error_label: Color::rgb(0xF9D3D4),
+        warning_label: Color::rgb(0xFBE7AE),
         notice_text: Color::rgb(0x1F5FBF),
         debug_text: Color::rgb(0x66707B),
         accent: Color::rgb(0x1F5FBF),
@@ -561,6 +579,8 @@ impl Theme {
             error_text: link,
             critical_row: background,
             critical_text: link,
+            error_label: background,
+            warning_label: background,
             notice_text: text,
             debug_text: disabled,
             accent: link,
@@ -647,9 +667,11 @@ impl Theme {
         problems
     }
 
-    fn text_pairs(&self) -> [(&'static str, Color, Color); 28] {
+    fn text_pairs(&self) -> [(&'static str, Color, Color); 30] {
         [
             ("Primary", self.primary_text, self.grid_background),
+            ("Error label", self.error_text, self.error_label),
+            ("Warning label", self.warning_text, self.warning_label),
             ("Secondary", self.secondary_text, self.grid_background),
             ("Row number", self.tertiary_text, self.grid_background),
             ("Timestamp", self.timestamp_text, self.grid_background),
@@ -763,6 +785,8 @@ color_tokens!(
     error_text,
     critical_row,
     critical_text,
+    error_label,
+    warning_label,
     notice_text,
     debug_text,
     accent,
@@ -885,7 +909,7 @@ mod tests {
         }
         assert!(!theme.set_color("sparkle", Color::rgb(0)));
         assert_eq!(theme.color("name"), None);
-        assert_eq!(COLOR_TOKENS.len(), 40);
+        assert_eq!(COLOR_TOKENS.len(), 42);
         assert_eq!(token_label("grid_background"), "Grid background");
     }
 

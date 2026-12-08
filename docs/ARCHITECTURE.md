@@ -33,7 +33,7 @@ crates/
     activity.rs   when logs had rows, and the gaps of a day or more between, such as a PC that was off
     examples/     gen_log (test data), evict_cache (cold-disk testing)
     tests/        robustness (random input), perf_budgets (speed limits)
-  tv-ui/        our toolkit: geometry, the Canvas interface, theme tokens and five themes, input,
+  tv-ui/        our toolkit: geometry, the Canvas interface, theme tokens and seven themes, input,
                 scroll bar, text field, menu bar, context menu, tab bar, list view, splitter, chip bar,
                 command palette with fuzzy matching. No unsafe, no Windows
   tv-render/    Canvas on Direct2D and DirectWrite, through a flip-model swap chain on WARP

@@ -14,6 +14,9 @@ use tv_ui::{
 const GRID_LEFT: TextStyle = TextStyle::new(FontRole::Grid, Align::Left);
 const GRID_RIGHT: TextStyle = TextStyle::new(FontRole::Grid, Align::Right);
 const CELL_PADDING: f32 = 8.0;
+/// How far a level's tag reaches either side of its text, within the space
+/// between columns.
+const LABEL_PADDING: f32 = 3.0;
 const MIN_ROW_NUMBER_CHARS: f32 = 6.0;
 /// How near a header's edge a press has to be to resize the column.
 const EDGE_GRAB: f32 = 4.0;
@@ -180,6 +183,15 @@ fn digits(rows: usize) -> f32 {
         remaining /= 10;
     }
     count
+}
+
+/// Where a time's date ends, as in `2026-04-06 10:00:00.000`: at its first
+/// space, when what's before it has a digit and no colon, so is a date. A
+/// time of day alone has none.
+fn date_end(time: &str) -> Option<usize> {
+    let space = time.find(' ')?;
+    let date = &time[..space];
+    (date.bytes().any(|byte| byte.is_ascii_digit()) && !date.contains(':')).then_some(space)
 }
 
 pub fn short_level(level: Level) -> &'static str {
@@ -938,6 +950,15 @@ impl LogView {
             }
         };
         let cell = |left: f32, right: f32| Rect::new(left, rect.top, right, rect.bottom);
+        // Errors and warnings in their own colors get a tag behind the level,
+        // in a stronger shade of the row, under the row's text. A selected,
+        // found or ruled row has other colors, and a contrast theme no fills.
+        let label = match (level, rule_row) {
+            _ if selected || highlighted || theme.contrast => None,
+            (Level::Error, None) => Some(theme.error_label),
+            (Level::Warning, None) => Some(theme.warning_label),
+            _ => None,
+        };
 
         let number = (source.file_row(row) + 1).to_string();
         canvas.text(
@@ -958,6 +979,31 @@ impl LogView {
                 (Column::Time, Some(cells)) => (cells.time.as_str(), themed(theme.timestamp_text)),
                 (column, Some(cells)) => (column.text(cells), themed(theme.component_text)),
             };
+            if let (Column::Level, Some(fill)) = (placed.column, label) {
+                let width = canvas.text_width(text, FontRole::Grid);
+                let tag = Rect::new(
+                    placed.left - LABEL_PADDING,
+                    rect.top + 1.0,
+                    placed.left + width + LABEL_PADDING,
+                    rect.bottom - 1.0,
+                );
+                canvas.fill_rounded(tag, 3.0, fill);
+            }
+            // On an uncolored row, a time's date is dimmer than the time of
+            // day, which is what changes from row to row. A colored row keeps
+            // one color, for its contrast.
+            if let (Column::Time, None, Some(space)) = (placed.column, background, date_end(text)) {
+                let (date, time) = text.split_at(space);
+                canvas.text(
+                    date,
+                    cell(placed.left, placed.right),
+                    GRID_LEFT,
+                    theme.tertiary_text,
+                );
+                let left = placed.left + canvas.text_width(date, FontRole::Grid);
+                canvas.text(time, cell(left, placed.right), GRID_LEFT, color);
+                continue;
+            }
             canvas.text(text, cell(placed.left, placed.right), GRID_LEFT, color);
         }
         canvas.pop_clip();
@@ -1370,6 +1416,91 @@ mod tests {
             .collect();
         assert!(fills.contains(&theme.error_row));
         assert!(fills.contains(&theme.warning_row));
+    }
+
+    #[test]
+    fn errors_and_warnings_get_a_level_tag_and_dates_are_dimmer() {
+        // Rows 1 and 5 are errors and row 2 a warning. Row 5 is selected.
+        let mut view = view(100);
+        view.select(5, false);
+        let theme = Theme::GRAPHITE;
+        let mut canvas = RecordingCanvas::new();
+        view.draw(
+            &mut canvas,
+            &FakeRows {
+                count: 100,
+                loaded: true,
+            },
+            &theme,
+        );
+        let tag_in = |row: usize, color: Color| {
+            let row = view.row_rect(row);
+            canvas.ops.iter().any(|op| {
+                matches!(op, DrawOp::Rounded(tag, _, fill)
+                    if *fill == color && tag.top > row.top && tag.bottom < row.bottom)
+            })
+        };
+        assert!(tag_in(1, theme.error_label), "an error's tag");
+        assert!(tag_in(2, theme.warning_label), "a warning's tag");
+        assert!(
+            !tag_in(5, theme.error_label),
+            "a selected row has the selection's colors"
+        );
+        assert!(!tag_in(0, theme.error_label) && !tag_in(0, theme.warning_label));
+        // The tag reaches a little past the level's text either side.
+        let level_left = view.header_rect(Column::Level).unwrap().left;
+        assert!(canvas.ops.iter().any(|op| matches!(op,
+            DrawOp::Rounded(tag, _, fill) if *fill == theme.error_label
+                && tag.width() == 3.0 * 7.0 + 2.0 * LABEL_PADDING
+                && tag.left < level_left + CELL_PADDING)));
+
+        // On an info row, the date is dimmer than the time of day. A colored
+        // row keeps one color, for its contrast.
+        assert_eq!(text_color(&canvas, "2026-01-01"), Some(theme.tertiary_text));
+        assert_eq!(
+            text_color(&canvas, " 10:00:00.000"),
+            Some(theme.timestamp_text)
+        );
+        assert_ne!(theme.tertiary_text, theme.timestamp_text);
+        assert_eq!(
+            text_color(&canvas, "2026-01-01 10:00:00.000"),
+            Some(theme.error_text)
+        );
+    }
+
+    #[test]
+    fn a_date_is_found_only_before_a_time_of_day() {
+        assert_eq!(date_end("2026-01-01 10:00:00.000"), Some(10));
+        assert_eq!(date_end("01/02/2026 10:00:00"), Some(10));
+        assert_eq!(date_end("10:00:00.000 PM"), None, "a time of day alone");
+        assert_eq!(date_end("Tuesday 10:00"), None, "no digit");
+        assert_eq!(date_end("10:00:00.000"), None);
+    }
+
+    #[test]
+    fn a_contrast_theme_draws_no_level_tags() {
+        let view = view(100);
+        let theme = Theme::contrast(&tv_ui::theme::ContrastColors {
+            background: Color::rgb(0x000000),
+            text: Color::rgb(0xFFFFFF),
+            link: Color::rgb(0x8080FF),
+            disabled: Color::rgb(0xA6A6A6),
+            selected: Color::rgb(0xD6B4FD),
+            selected_text: Color::rgb(0x2B2B2B),
+        });
+        let mut canvas = RecordingCanvas::new();
+        view.draw(
+            &mut canvas,
+            &FakeRows {
+                count: 100,
+                loaded: true,
+            },
+            &theme,
+        );
+        assert!(!canvas
+            .ops
+            .iter()
+            .any(|op| matches!(op, DrawOp::Rounded(..))));
     }
 
     #[test]

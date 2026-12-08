@@ -13,6 +13,8 @@ Each release's changes, newest first. Versions follow [Semantic Versioning](http
 - The severity chips share the filter and find boxes' row, so more rows show. A pane too narrow for that, such as one side of a split view, keeps them on a row of their own.
 - The histogram outlines the part of the log that's on screen.
 - The status bar puts facts about the log, its encoding, size, format and opening time, at its right end.
+- ERR and WARN have a tag behind them in the level column, so errors and warnings stand out when scanning. On uncolored rows, the date is dimmer than the time of day.
+- Theme files can set the tags' colors, `error_label` and `warning_label`. A file that doesn't set them gets its base theme's. The Light theme's warning text is a little darker, so its tag is as readable as its row.
 
 ## 0.19.0
 

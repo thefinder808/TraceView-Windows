@@ -579,11 +579,11 @@ mod tests {
     #[test]
     fn every_color_is_listed_with_its_value() {
         let panel = panel();
-        assert_eq!(panel.list.items.len(), 58);
+        assert_eq!(panel.list.items.len(), 60);
         assert_eq!(panel.field.text(), "#FFFFFF", "window background first");
         assert_eq!(color_label(1), "Grid background");
         assert_eq!(color_label(COLOR_TOKENS.len()), "Red rule row");
-        assert_eq!(color_label(57), "Purple rule marker");
+        assert_eq!(color_label(59), "Purple rule marker");
         assert_eq!(
             panel.title(),
             "Edit theme: a change makes a copy called Classic copy"
