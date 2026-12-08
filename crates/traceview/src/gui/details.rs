@@ -24,7 +24,20 @@ const LINE_HEIGHT: f32 = 20.0;
 /// Room between the message and its scroll bar.
 const BAR_GAP: f32 = 4.0;
 const LABEL: TextStyle = TextStyle::new(FontRole::Ui, Align::Left);
+const STRONG: TextStyle = TextStyle::new(FontRole::UiStrong, Align::Left);
 const MESSAGE: TextStyle = TextStyle::new(FontRole::Grid, Align::Left);
+/// Between the fields on the top line, and between a field's name and value.
+const FIELD_GAP: f32 = 16.0;
+const NAME_GAP: f32 = 4.0;
+/// How far the level's tag reaches past its name.
+const TAG_PADDING: f32 = 6.0;
+/// A pane at least this wide shows error codes in a card beside the message.
+/// A narrower one lists them above it.
+const CARD_PANE_WIDTH: f32 = 640.0;
+const CARD_WIDTH: f32 = 340.0;
+/// Room between the message and the card, and inside the card.
+const CARD_GAP: f32 = 12.0;
+const CARD_PADDING: f32 = 10.0;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RowDetail {
@@ -108,6 +121,10 @@ pub struct Details {
     requested: Option<(usize, usize)>,
     loading: Option<Receiver<Option<RowDetail>>>,
     shown: Option<RowDetail>,
+    /// The top line's fields, which stop short of the app's buttons there.
+    fields: Rect,
+    /// The error codes' card, empty when they're listed above the message.
+    card: Rect,
     /// Where the message is drawn, from the last arrange.
     text_area: Rect,
     /// The message's scroll bar, empty while it fits.
@@ -216,21 +233,54 @@ impl Details {
     }
 
     /// Lays the pane out in `area`, wrapping the message to fit. A message
-    /// too long for the pane gets a scroll bar, and wraps beside it.
-    pub fn arrange(&mut self, canvas: &mut dyn Canvas, area: Rect) {
+    /// too long for the pane gets a scroll bar, and wraps beside it. The top
+    /// line's fields leave `reserved` free at its right end, for buttons.
+    /// Error codes go in a card beside the message in a wide pane, and above
+    /// it otherwise.
+    pub fn arrange(&mut self, canvas: &mut dyn Canvas, area: Rect, reserved: f32) {
         let codes = self.shown.as_ref().map(|detail| detail.codes.len());
         let (Some(codes), true) = (codes, area.height() > 0.0) else {
             self.text_area = Rect::default();
             self.track = Rect::default();
+            self.fields = Rect::default();
+            self.card = Rect::default();
             return;
         };
         let inner = inner(area);
-        let top = inner.top + LINE_HEIGHT + 2.0 + codes as f32 * LINE_HEIGHT + 2.0;
-        let full = Rect::new(inner.left, top.min(inner.bottom), inner.right, inner.bottom);
+        self.fields = Rect::new(
+            inner.left,
+            inner.top,
+            (inner.right - reserved).max(inner.left),
+            inner.top + LINE_HEIGHT,
+        );
+        let below = self.fields.bottom + 2.0;
+        let with_card = codes > 0 && inner.width() >= CARD_PANE_WIDTH;
+        self.card = if with_card {
+            Rect::new(
+                inner.right - CARD_WIDTH,
+                below + 2.0,
+                inner.right,
+                inner.bottom,
+            )
+        } else {
+            Rect::default()
+        };
+        // Beside a card, the message and its bar stop short of it.
+        let (top, right, bar_right) = if with_card {
+            let right = self.card.left - CARD_GAP;
+            (below + 2.0, right, right)
+        } else {
+            (
+                below + codes as f32 * LINE_HEIGHT + 2.0,
+                inner.right,
+                area.right,
+            )
+        };
+        let full = Rect::new(inner.left, top.min(inner.bottom), right, inner.bottom);
         let track = Rect::new(
-            area.right - scrollbar::WIDTH,
+            bar_right - scrollbar::WIDTH,
             full.top,
-            area.right,
+            bar_right,
             full.bottom,
         );
         let beside = Rect::new(
@@ -477,38 +527,22 @@ impl Details {
             canvas.pop_clip();
             return;
         };
-        let mut summary = vec![format!("Row {}", detail.row + 1)];
-        if let Some(file) = &detail.file {
-            summary.insert(0, file.clone());
-        }
-        if let Some(level) = detail.level {
-            summary.push(level_name(level).to_string());
-        }
-        for (label, value) in [
-            ("", &detail.time),
-            ("Component ", &detail.component),
-            ("Thread ", &detail.thread),
-            ("Source ", &detail.source),
-        ] {
-            if !value.is_empty() {
-                summary.push(format!("{label}{value}"));
+        canvas.push_clip(self.fields);
+        draw_fields(canvas, self.fields, detail, theme);
+        canvas.pop_clip();
+        if self.card.width() > 0.0 {
+            draw_card(canvas, self.card, &detail.codes, theme);
+        } else {
+            let mut top = self.fields.bottom + 2.0;
+            for line in &detail.codes {
+                canvas.text(
+                    line,
+                    Rect::new(inner.left, top, inner.right, top + LINE_HEIGHT),
+                    LABEL,
+                    theme.accent,
+                );
+                top += LINE_HEIGHT;
             }
-        }
-        canvas.text(
-            &summary.join("     "),
-            Rect::new(inner.left, inner.top, inner.right, inner.top + LINE_HEIGHT),
-            LABEL,
-            theme.secondary_text,
-        );
-        let mut top = inner.top + LINE_HEIGHT + 2.0;
-        for line in &detail.codes {
-            canvas.text(
-                line,
-                Rect::new(inner.left, top, inner.right, top + LINE_HEIGHT),
-                LABEL,
-                theme.accent,
-            );
-            top += LINE_HEIGHT;
         }
         canvas.pop_clip();
         self.draw_message(canvas, &detail.message, theme);
@@ -561,6 +595,114 @@ impl Details {
             canvas.fill_rect(thumb, theme.scrollbar_thumb);
         }
     }
+}
+
+/// The top line: the level, as a tag for errors and warnings in the grid's
+/// tag colors, then each field's name, dimmer, and its value. Fields that
+/// don't fit are cut off at `rect`'s edge.
+fn draw_fields(canvas: &mut dyn Canvas, rect: Rect, detail: &RowDetail, theme: &Theme) {
+    let line = |left: f32| Rect::new(left, rect.top, rect.right, rect.bottom);
+    let mut left = rect.left;
+    if let Some(level) = detail.level {
+        let name = level_name(level);
+        let width = canvas.text_width(name, FontRole::UiStrong);
+        let tag = match level {
+            _ if theme.contrast => None,
+            Level::Error => Some((theme.error_label, theme.error_text)),
+            Level::Warning => Some((theme.warning_label, theme.warning_text)),
+            _ => None,
+        };
+        match tag {
+            Some((fill, color)) => {
+                let tag = Rect::new(
+                    left,
+                    rect.top + 2.0,
+                    left + width + 2.0 * TAG_PADDING,
+                    rect.bottom - 2.0,
+                );
+                canvas.fill_rounded(tag, 4.0, fill);
+                canvas.text(name, line(left + TAG_PADDING), STRONG, color);
+                left = tag.right + FIELD_GAP;
+            }
+            None => {
+                canvas.text(name, line(left), STRONG, theme.primary_text);
+                left += width + FIELD_GAP;
+            }
+        }
+    }
+    let row = (detail.row + 1).to_string();
+    let file = detail.file.as_deref().unwrap_or_default();
+    for (name, value) in [
+        ("File", file),
+        ("Row", row.as_str()),
+        ("Time", detail.time.as_str()),
+        ("Component", detail.component.as_str()),
+        ("Thread", detail.thread.as_str()),
+        ("Source", detail.source.as_str()),
+    ] {
+        if value.is_empty() {
+            continue;
+        }
+        if left >= rect.right {
+            break;
+        }
+        canvas.text(name, line(left), LABEL, theme.secondary_text);
+        left += canvas.text_width(name, FontRole::Ui) + NAME_GAP;
+        canvas.text(value, line(left), LABEL, theme.primary_text);
+        left += canvas.text_width(value, FontRole::Ui) + FIELD_GAP;
+    }
+}
+
+/// Error codes in a card beside the message: each code in the accent color,
+/// and what it means under it, wrapped. The card is an outline on the pane's
+/// own color, so its text pairs are the pane's.
+fn draw_card(canvas: &mut dyn Canvas, card: Rect, codes: &[String], theme: &Theme) {
+    canvas.fill_rounded(card, 8.0, theme.border);
+    canvas.fill_rounded(
+        Rect::new(
+            card.left + 1.0,
+            card.top + 1.0,
+            card.right - 1.0,
+            card.bottom - 1.0,
+        ),
+        7.0,
+        theme.panel_background,
+    );
+    let inner = Rect::new(
+        card.left + CARD_PADDING,
+        card.top + 6.0,
+        card.right - CARD_PADDING,
+        card.bottom - 6.0,
+    );
+    canvas.push_clip(inner);
+    let line_height = canvas.line_height(FontRole::Ui);
+    let mut top = inner.top;
+    for code in codes {
+        if top >= inner.bottom {
+            break;
+        }
+        let (code, meaning) = code.split_once(": ").unwrap_or((code, ""));
+        let line = Rect::new(inner.left, top, inner.right, top + LINE_HEIGHT);
+        canvas.text(code, line, STRONG, theme.accent);
+        top += LINE_HEIGHT;
+        if !meaning.is_empty() {
+            let lines = canvas
+                .wrap(meaning, inner.width(), FontRole::Ui)
+                .len()
+                .max(1);
+            let bottom = top + lines as f32 * line_height;
+            let block = Rect::new(inner.left, top, inner.right, bottom);
+            canvas.text_block(meaning, block, FontRole::Ui, theme.primary_text);
+            top = bottom + 6.0;
+        }
+    }
+    canvas.pop_clip();
+}
+
+/// The pane's top line, where the row's fields are, inside its padding.
+pub fn top_line(area: Rect) -> Rect {
+    let inner = inner(area);
+    Rect::new(inner.left, inner.top, inner.right, inner.top + LINE_HEIGHT)
 }
 
 /// The pane's area inside its padding.
@@ -641,7 +783,7 @@ mod tests {
             message: message.to_string(),
             ..RowDetail::default()
         }));
-        details.arrange(&mut RecordingCanvas::new(), AREA);
+        details.arrange(&mut RecordingCanvas::new(), AREA, 0.0);
         details
     }
 
@@ -714,6 +856,88 @@ mod tests {
         );
         assert!(canvas.texts()[0].contains("Select a row"));
         assert!(canvas.clips_balance());
+    }
+
+    #[test]
+    fn a_wide_pane_puts_error_codes_in_a_card_beside_the_message() {
+        let detail = RowDetail {
+            message: "Failed with 0x80004005".to_string(),
+            codes: vec!["0x80004005: Unspecified error".to_string()],
+            ..RowDetail::default()
+        };
+        let wide = Rect::new(0.0, 0.0, 900.0, PANE_HEIGHT);
+        let mut details = Details::default();
+        details.show(Some(detail.clone()));
+        details.arrange(&mut RecordingCanvas::new(), wide, 0.0);
+        assert_eq!(details.card.width(), CARD_WIDTH);
+        assert_eq!(details.card.right, inner(wide).right);
+        assert!(details.text_area.right <= details.card.left - CARD_GAP);
+        assert_eq!(
+            details.text_area.top, details.card.top,
+            "no lines above the message"
+        );
+        let theme = Theme::CLASSIC;
+        let mut canvas = RecordingCanvas::new();
+        details.draw(&mut canvas, wide, &theme);
+        let drawn = |text: &str| {
+            canvas.ops.iter().find_map(|op| match op {
+                DrawOp::Text(drawn, rect, style, color) if drawn == text => {
+                    Some((*rect, *style, *color))
+                }
+                _ => None,
+            })
+        };
+        let (code, style, color) = drawn("0x80004005").expect("the code");
+        assert!(details.card.contains(Point::new(code.left, code.top)));
+        assert_eq!((style, color), (STRONG, theme.accent));
+        let (meaning, _, color) = drawn("Unspecified error").expect("what it means");
+        assert!(meaning.top >= code.bottom && color == theme.primary_text);
+        assert!(canvas.clips_balance());
+
+        // A narrow pane lists it above the message, as one line.
+        let mut details = Details::default();
+        details.show(Some(detail));
+        details.arrange(&mut RecordingCanvas::new(), AREA, 0.0);
+        assert_eq!(details.card, Rect::default());
+        let mut canvas = RecordingCanvas::new();
+        details.draw(&mut canvas, AREA, &theme);
+        assert!(canvas.texts().contains(&"0x80004005: Unspecified error"));
+    }
+
+    #[test]
+    fn the_top_line_names_each_field_and_tags_an_error() {
+        let theme = Theme::GRAPHITE;
+        let wide = Rect::new(0.0, 0.0, 900.0, PANE_HEIGHT);
+        let mut details = Details::default();
+        details.show(Some(RowDetail {
+            row: 9,
+            level: Some(Level::Error),
+            component: "PolicyAgent".to_string(),
+            message: "m".to_string(),
+            ..RowDetail::default()
+        }));
+        // Buttons take 300 at the line's end.
+        details.arrange(&mut RecordingCanvas::new(), wide, 300.0);
+        assert_eq!(details.fields.right, inner(wide).right - 300.0);
+        let mut canvas = RecordingCanvas::new();
+        details.draw(&mut canvas, wide, &theme);
+        let color = |text: &str| {
+            canvas.ops.iter().find_map(|op| match op {
+                DrawOp::Text(drawn, _, _, color) if drawn == text => Some(*color),
+                _ => None,
+            })
+        };
+        assert!(canvas
+            .ops
+            .iter()
+            .any(|op| matches!(op, DrawOp::Rounded(_, _, fill) if *fill == theme.error_label)));
+        assert_eq!(color("Error"), Some(theme.error_text));
+        assert_eq!(color("Row"), Some(theme.secondary_text), "names are dimmer");
+        assert_eq!(color("10"), Some(theme.primary_text));
+        assert_eq!(color("Component"), Some(theme.secondary_text));
+        assert_eq!(color("PolicyAgent"), Some(theme.primary_text));
+        assert_eq!(color("Thread"), None, "an empty field is left out");
+        assert!(canvas.ops.contains(&DrawOp::PushClip(details.fields)));
     }
 
     #[test]

@@ -1012,7 +1012,11 @@ pub fn build(workspace: &Workspace, scale: f32) -> TreeUpdate {
         // The find buttons come after the find box, and the pause button
         // after the status bar, where they're drawn.
         for (button, rect) in workspace.bar_buttons() {
-            if button != BarButton::Pause && button.field().is_none() && !button.in_top_bar() {
+            if button != BarButton::Pause
+                && button.field().is_none()
+                && !button.in_top_bar()
+                && !button.in_details()
+            {
                 let (id, node) = bar_button_node(button, rect, tab.is_paused(), scale);
                 nodes.push((id, node));
                 window_children.push(id);
@@ -1065,6 +1069,15 @@ pub fn build(workspace: &Workspace, scale: f32) -> TreeUpdate {
             );
             nodes.push((DETAILS_ID, node));
             window_children.push(DETAILS_ID);
+            // Its buttons follow it, saying what they'll do now.
+            for (button, rect) in workspace.bar_buttons() {
+                if button.in_details() {
+                    let (id, mut node) = bar_button_node(button, rect, false, scale);
+                    node.set_label(workspace.button_label(button));
+                    nodes.push((id, node));
+                    window_children.push(id);
+                }
+            }
         }
     } else {
         grid_nodes(&LogView::default(), None, scale, &mut nodes);
