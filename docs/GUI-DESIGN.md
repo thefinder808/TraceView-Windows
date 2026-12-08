@@ -84,7 +84,7 @@ This is a main goal, so it's a system rather than a settings page. Everything is
 
 | Customizable | How |
 |---|---|
-| Themes | Every color and metric is a named token. Ships with Classic (CMTrace colors), Console (the Mac default), Light, Dark and Neon. A theme is one small file, easy to share |
+| Themes | Every color and metric is a named token. Ships with Classic (CMTrace colors), Console (the Mac default), Light, Dark, Neon, and Graphite and Paper, the facelift's own. Graphite is the default in dark mode. A theme is one small file, easy to share |
 | Fonts and density | Any installed font, size and row height, separately for the grid and the UI |
 | Columns | Show, hide, reorder and resize per format, including Thread and Source |
 | Highlight rules | Pattern and optional level, component or format, mapped to a row color, text color or marker. Ordered, and they can be turned on or off as a set |
@@ -264,7 +264,7 @@ The RDP window was minimized for these frame times, so they leave out presenting
   - The focused pane is marked and gets the keyboard.
   - Ctrl+Shift+S syncs the panes, so scrolling one lines the other up at the same time.
 - **CSV export** (File > Export rows as CSV): the selection, or every row shown.
-- **Themes:** Classic, Console, Dark, Light and Neon, all contrast-tested.
+- **Themes:** Classic, Console, Dark, Graphite, Light, Neon and Paper, all contrast-tested. Graphite is the default in dark mode.
 - **Saved settings** in `traceview.toml`: theme, layout, recent logs, presets and bookmarks.
 - **Native ARM64 EXE,** built in CI.
 
@@ -601,7 +601,7 @@ For logs read all day, such as `WUAHandler.log` and `UpdatesDeployment.log`, whe
 A new look, planned in mockups and built in steps:
 
 1. **Drawing:** rounded corners, semibold and title text, and icons from Windows' own icon font. Nothing looks different yet.
-2. **Two themes,** Graphite (dark) and Paper (light), alongside the five there are.
+2. **Two themes,** Graphite (dark) and Paper (light), alongside the five there are. Graphite becomes the default in dark mode.
 3. **The top bar, tabs and sidebar:** a search button for the command palette, and buttons that show or hide the sidebar and split view.
 4. **The log's pane:** severity chips beside the filter and find boxes, the histogram, level labels and the status bar.
 5. **The details pane:** its fields on one line, buttons for its row, and a card for error codes.

@@ -195,7 +195,7 @@ pub enum Focus {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ThemeChoice {
-    /// Classic in light mode and Dark in dark mode, following Windows.
+    /// Classic in light mode and Graphite in dark mode, following Windows.
     System,
     Fixed(&'static Theme),
 }
@@ -6733,9 +6733,9 @@ mod tests {
 
         // A new name renames the file, on Enter.
         first.themes_panel.as_mut().unwrap().choose_option(1);
-        retype_theme_box(&mut first, "Paper");
+        retype_theme_box(&mut first, "Sepia");
         send(&mut first, Event::KeyDown(Key::Enter, NONE));
-        assert!(folder.join("Paper.toml").is_file());
+        assert!(folder.join("Sepia.toml").is_file());
         assert!(!folder.join("Classic copy 2.toml").exists());
         assert!(folder.join("Classic copy.toml").is_file());
         send(&mut first, Event::KeyDown(Key::Escape, NONE));
@@ -6746,15 +6746,15 @@ mod tests {
         let mut second = workspace();
         let (store, settings, problem) = Store::open(Some(file));
         second.use_settings(settings, store, problem);
-        assert_eq!(second.theme().name, "Paper");
+        assert_eq!(second.theme().name, "Sepia");
         assert_eq!(second.theme().grid_background, Color::rgb(0x10_20_30));
         // A file theme is edited in place.
         second.run_command(command::EDIT_THEME, &mut Commands::default());
         let panel = second.themes_panel.as_ref().unwrap();
-        assert_eq!(panel.name, "Paper");
+        assert_eq!(panel.name, "Sepia");
         assert_eq!(
             panel.path.as_deref(),
-            Some(folder.join("Paper.toml").as_path())
+            Some(folder.join("Sepia.toml").as_path())
         );
     }
 
