@@ -382,19 +382,123 @@ impl Theme {
         status_height: 22.0,
     };
 
+    /// Cool grays with blue for focus, and dim red and amber rows for
+    /// problems. The default in dark mode.
+    pub const GRAPHITE: Theme = Theme {
+        name: "Graphite",
+        is_dark: true,
+        contrast: false,
+        window_background: Color::rgb(0x0F1114),
+        grid_background: Color::rgb(0x16191D),
+        header_background: Color::rgb(0x14171B),
+        status_background: Color::rgb(0x0F1114),
+        scrollbar_track: Color::rgb(0x16191D),
+        scrollbar_thumb: Color::rgb(0x3A4048),
+        border: Color::rgb(0x22262C),
+        primary_text: Color::rgb(0xE8EAED),
+        secondary_text: Color::rgb(0xA3ABB5),
+        tertiary_text: Color::rgb(0x8A939E),
+        timestamp_text: Color::rgb(0x8A939E),
+        component_text: Color::rgb(0xB9C0C8),
+        placeholder_text: Color::rgb(0x7F8893),
+        selected_row: Color::rgb(0x1F3B60),
+        selected_text: Color::rgb(0xFFFFFF),
+        warning_row: Color::rgb(0x201B10),
+        warning_text: Color::rgb(0xF5C451),
+        error_row: Color::rgb(0x27161A),
+        error_text: Color::rgb(0xFF8A8A),
+        critical_row: Color::rgb(0x44191D),
+        critical_text: Color::rgb(0xFFC9C9),
+        notice_text: Color::rgb(0x7AB4FF),
+        debug_text: Color::rgb(0x8A939E),
+        accent: Color::rgb(0x7AB4FF),
+        input_background: Color::rgb(0x1B1F24),
+        panel_background: Color::rgb(0x14171B),
+        hover_background: Color::rgb(0x1D2127),
+        highlight_row: Color::rgb(0x2A2748),
+        text_selection: Color::rgb(0x2B4A75),
+        sidebar_background: Color::rgb(0x121418),
+        section_text: Color::rgb(0x8A939E),
+        chip_background: Color::rgb(0x16191D),
+        chip_active_background: Color::rgb(0x262B33),
+        chip_active_text: Color::rgb(0xE8EAED),
+        histogram_background: Color::rgb(0x14171B),
+        histogram_info: Color::rgb(0x6B7480),
+        histogram_warning: Color::rgb(0xE3B341),
+        histogram_error: Color::rgb(0xF06A6A),
+        histogram_window: Color::rgb(0x22344D),
+        bookmark: Color::rgb(0x7AB4FF),
+        rule_colors: DARK_RULES,
+        header_height: 22.0,
+        status_height: 22.0,
+    };
+
+    /// Graphite's light counterpart: white rows on soft grays, with a strong
+    /// blue selection.
+    pub const PAPER: Theme = Theme {
+        name: "Paper",
+        is_dark: false,
+        contrast: false,
+        window_background: Color::rgb(0xEEF0F3),
+        grid_background: Color::rgb(0xFFFFFF),
+        header_background: Color::rgb(0xF7F8FA),
+        status_background: Color::rgb(0xEEF0F3),
+        scrollbar_track: Color::rgb(0xF5F6F8),
+        scrollbar_thumb: Color::rgb(0xB4BBC4),
+        border: Color::rgb(0xDFE2E7),
+        primary_text: Color::rgb(0x1B1F24),
+        secondary_text: Color::rgb(0x56606B),
+        tertiary_text: Color::rgb(0x66707B),
+        timestamp_text: Color::rgb(0x66707B),
+        component_text: Color::rgb(0x56606B),
+        placeholder_text: Color::rgb(0x8F98A3),
+        selected_row: Color::rgb(0x0A64D8),
+        selected_text: Color::rgb(0xFFFFFF),
+        warning_row: Color::rgb(0xFFF7DC),
+        warning_text: Color::rgb(0x7A5200),
+        error_row: Color::rgb(0xFDECEC),
+        error_text: Color::rgb(0xA1161B),
+        critical_row: Color::rgb(0xFBD9D9),
+        critical_text: Color::rgb(0xA1161B),
+        notice_text: Color::rgb(0x1F5FBF),
+        debug_text: Color::rgb(0x66707B),
+        accent: Color::rgb(0x1F5FBF),
+        input_background: Color::rgb(0xFFFFFF),
+        panel_background: Color::rgb(0xF7F8FA),
+        hover_background: Color::rgb(0xEEF0F3),
+        highlight_row: Color::rgb(0xEBE2FF),
+        text_selection: Color::rgb(0xBCD5F7),
+        sidebar_background: Color::rgb(0xF5F6F8),
+        section_text: Color::rgb(0x66707B),
+        chip_background: Color::rgb(0xFFFFFF),
+        chip_active_background: Color::rgb(0xDCE8FB),
+        chip_active_text: Color::rgb(0x1B1F24),
+        histogram_background: Color::rgb(0xF5F6F8),
+        histogram_info: Color::rgb(0x7F8893),
+        histogram_warning: Color::rgb(0x8A5A00),
+        histogram_error: Color::rgb(0xC42B2F),
+        histogram_window: Color::rgb(0xDCE6F4),
+        bookmark: Color::rgb(0x1F5FBF),
+        rule_colors: LIGHT_RULES,
+        header_height: 22.0,
+        status_height: 22.0,
+    };
+
     /// Every built-in theme, in the order a theme picker lists them.
-    pub const ALL: [&'static Theme; 5] = [
+    pub const ALL: [&'static Theme; 7] = [
         &Self::CLASSIC,
         &Self::CONSOLE,
         &Self::DARK,
+        &Self::GRAPHITE,
         &Self::LIGHT,
         &Self::NEON,
+        &Self::PAPER,
     ];
 
     /// The default theme for the system's light or dark setting.
     pub fn for_system(dark: bool) -> &'static Theme {
         if dark {
-            &Self::DARK
+            &Self::GRAPHITE
         } else {
             &Self::CLASSIC
         }
@@ -787,7 +891,7 @@ mod tests {
 
     #[test]
     fn system_setting_picks_the_theme() {
-        assert_eq!(Theme::for_system(true).name, "Dark");
+        assert_eq!(Theme::for_system(true).name, "Graphite");
         assert_eq!(Theme::for_system(false).name, "Classic");
     }
 

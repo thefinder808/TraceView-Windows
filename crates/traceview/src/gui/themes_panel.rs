@@ -639,10 +639,10 @@ mod tests {
         assert!(!enter(&mut panel), "a taken name isn't used");
         retype(&mut panel, "Neon");
         assert!(!enter(&mut panel), "nor a built-in theme's");
-        assert!(!retype(&mut panel, "Paper"), "a name waits for Enter");
+        assert!(!retype(&mut panel, "Sepia"), "a name waits for Enter");
         assert_eq!(panel.name, "Classic copy");
         assert!(enter(&mut panel));
-        assert_eq!(panel.name, "Paper");
+        assert_eq!(panel.name, "Sepia");
         assert!(panel.choose_option(DARK).changed);
         assert!(panel.theme.is_dark);
         assert!(panel.choose_option(OPEN_FOLDER).open_folder);

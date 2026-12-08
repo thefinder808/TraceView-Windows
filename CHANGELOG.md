@@ -2,6 +2,13 @@
 
 Each release's changes, newest first. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+**Viewer**
+
+- Two new themes, Graphite (dark) and Paper (light), the first part of a new look. Graphite is now the theme in dark mode when the theme follows Windows. To keep the old one, pick View > Theme: Dark.
+- A theme file of your own named Graphite or Paper no longer loads, as those are built-in names now. Rename it, and change `theme` in `traceview.toml` to match.
+
 ## 0.19.0
 
 Cheaper AI log analysis: `--logs` reads only the logs a question needs, `query --fold` turns a retry loop into one line, and an AI agent can keep its own noise list with `traceview noise`, which TraceView marks for you to check. Hide rows starting with... hides rows whose end varies, such as an update's title. Still a beta, tested on Windows 11.

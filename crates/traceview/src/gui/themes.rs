@@ -310,7 +310,7 @@ mod tests {
         assert!(name_taken("mine", &taken));
         assert!(name_taken("a/b", &taken), "a/b would be saved as a_b.toml");
         assert!(name_taken("dark", &taken), "built-in names are taken");
-        assert!(!name_taken("Paper", &taken));
+        assert!(!name_taken("Sepia", &taken));
     }
 
     #[test]
