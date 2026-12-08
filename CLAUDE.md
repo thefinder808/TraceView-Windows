@@ -26,6 +26,7 @@ When dependencies change, also run `pwsh -File scripts/third-party-notices.ps1 -
 ## Conventions
 
 - One branch per change, merged by rebase. `main` has no merge commits.
+- `main` requires the CI jobs `test`, `arm64` and `deny`, so queue a pull request with `gh pr merge --auto --rebase --delete-branch` and it merges once they pass.
 - Every change a user would notice gets a line under `## Unreleased` at the top of [CHANGELOG.md](CHANGELOG.md), written for users.
 - A change to how rows are read, or to what the index stores, needs a new `MAGIC` in `crates/engine/src/cache.rs`, so indexes made by older versions are rebuilt.
 - The engine has no `unsafe` code and no UI. Calls into Windows belong in `tv-platform`.
