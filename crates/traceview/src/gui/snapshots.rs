@@ -1176,9 +1176,61 @@ fn split_view_draws_two_logs_and_marks_the_focused_one() {
         theme.error_row,
         "the other pane's error row"
     );
+    let below_tabs = tv_ui::menu::BAR_HEIGHT + tv_ui::tab_bar::BAR_HEIGHT;
     assert_eq!(
-        frame.at(20.0, 52.0 + 1.0),
+        frame.at(20.0, below_tabs + 1.0),
         theme.accent,
         "the focused pane is marked"
     );
+}
+
+#[test]
+fn the_top_bar_draws_its_search_box_and_toggles() {
+    use super::workspace::BarButton;
+    for theme in [&Theme::CLASSIC, &Theme::GRAPHITE] {
+        let (_dir, mut workspace) = opened(ThemeChoice::Fixed(theme));
+        workspace.show_sidebar = true;
+        let name = format!("top-bar-{}", theme.name.to_lowercase());
+        let frame = render(&mut workspace, &name, 96.0, |_| true);
+        let rect = |wanted: BarButton| {
+            workspace
+                .bar_buttons()
+                .find(|(button, _)| *button == wanted)
+                .map(|(_, rect)| rect)
+                .unwrap_or_else(|| panic!("{wanted:?} should show"))
+        };
+        let search = rect(BarButton::Search);
+        let middle = (search.top + search.bottom) / 2.0;
+        assert_eq!(
+            frame.at(search.left, middle),
+            theme.border,
+            "{}: the search box's outline",
+            theme.name
+        );
+        assert!(
+            frame.has_ink(search, theme.panel_background),
+            "{}: its magnifier and label",
+            theme.name
+        );
+        // The sidebar shows, so its toggle is filled; split view is off.
+        let sidebar = rect(BarButton::Sidebar);
+        assert_eq!(
+            frame.at(sidebar.left + 2.0, middle),
+            theme.chip_active_background,
+            "{}: the sidebar's toggle is on",
+            theme.name
+        );
+        let split = rect(BarButton::Split);
+        assert_eq!(
+            frame.at(split.left + 2.0, middle),
+            theme.panel_background,
+            "{}: split view's toggle is off",
+            theme.name
+        );
+        assert!(
+            frame.has_ink(split, theme.panel_background),
+            "{}: its outline",
+            theme.name
+        );
+    }
 }

@@ -238,8 +238,9 @@ fn free_theme_name(base: &str, taken: &[String]) -> String {
 }
 
 /// The buttons beside the find box, the one at the end of the status bar,
-/// and in the filter and find boxes the ▾ that opens their history and the ×
-/// while they have text.
+/// in the filter and find boxes the ▾ that opens their history and the ×
+/// while they have text, and in the top bar the search box and the sidebar
+/// and split view toggles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BarButton {
     FindPrevious,
@@ -249,10 +250,13 @@ pub enum BarButton {
     ClearFind,
     FilterHistory,
     FindHistory,
+    Search,
+    Sidebar,
+    Split,
 }
 
 impl BarButton {
-    pub const ALL: [BarButton; 7] = [
+    pub const ALL: [BarButton; 10] = [
         BarButton::FindPrevious,
         BarButton::FindNext,
         BarButton::Pause,
@@ -260,6 +264,9 @@ impl BarButton {
         BarButton::ClearFind,
         BarButton::FilterHistory,
         BarButton::FindHistory,
+        BarButton::Search,
+        BarButton::Sidebar,
+        BarButton::Split,
     ];
 
     pub fn command(self) -> u32 {
@@ -271,7 +278,19 @@ impl BarButton {
             BarButton::ClearFind => command::CLEAR_FIND,
             BarButton::FilterHistory => command::FILTER_HISTORY,
             BarButton::FindHistory => command::FIND_HISTORY,
+            BarButton::Search => command::PALETTE,
+            BarButton::Sidebar => command::SIDEBAR,
+            BarButton::Split => command::SPLIT,
         }
+    }
+
+    /// A button in the top bar, which works whatever is open below it, as
+    /// the menus do.
+    pub fn in_top_bar(self) -> bool {
+        matches!(
+            self,
+            BarButton::Search | BarButton::Sidebar | BarButton::Split
+        )
     }
 
     /// A box's history button.
@@ -293,6 +312,8 @@ impl BarButton {
             BarButton::Pause => "",
             BarButton::ClearFilter | BarButton::ClearFind => "×",
             BarButton::FilterHistory | BarButton::FindHistory => "▾",
+            // Drawn by draw_search and draw_toggle.
+            BarButton::Search | BarButton::Sidebar | BarButton::Split => "",
         }
     }
 
@@ -307,6 +328,9 @@ impl BarButton {
             BarButton::ClearFind => "Clear find",
             BarButton::FilterHistory => "Filter history",
             BarButton::FindHistory => "Find history",
+            BarButton::Search => SEARCH_LABEL,
+            BarButton::Sidebar => "Sidebar",
+            BarButton::Split => "Split view",
         }
     }
 
@@ -395,6 +419,148 @@ fn draw_pause(canvas: &mut dyn Canvas, rect: Rect, paused: bool, theme: &Theme, 
     }
 }
 
+/// What the top bar's search box says. The palette it opens lists commands,
+/// open tabs, filter presets and recent logs.
+const SEARCH_LABEL: &str = "Search commands and logs";
+/// The magnifier in Windows' icon font.
+const SEARCH_ICON: &str = "\u{E721}";
+/// The search box's widest, and the least room it's shown in.
+const SEARCH_WIDTH: f32 = 440.0;
+const SEARCH_MIN_WIDTH: f32 = 160.0;
+const TOGGLE_WIDTH: f32 = 28.0;
+
+/// Places the top bar's buttons: the sidebar and split view toggles at its
+/// right end, and the search box between them and the menus, centered on the
+/// window where there's room. A bar too narrow for the search box goes
+/// without it, and the split toggle shows only while a log is open, as Split
+/// view in the View menu is only enabled then.
+fn top_bar_buttons(bar: Rect, menus_right: f32, any_tabs: bool) -> (Rect, Rect, Rect) {
+    let (top, bottom) = (bar.top + 4.0, bar.bottom - 4.0);
+    let split = Rect::new(
+        bar.right - MARGIN - TOGGLE_WIDTH,
+        top,
+        bar.right - MARGIN,
+        bottom,
+    );
+    let sidebar = Rect::new(
+        split.left - 2.0 - TOGGLE_WIDTH,
+        top,
+        split.left - 2.0,
+        bottom,
+    );
+    let (room_left, room_right) = (menus_right + 12.0, sidebar.left - 12.0);
+    let width = SEARCH_WIDTH.min(room_right - room_left);
+    let search = if width < SEARCH_MIN_WIDTH {
+        Rect::default()
+    } else {
+        let left = ((bar.left + bar.right - width) / 2.0)
+            .clamp(room_left, room_right - width)
+            .round();
+        Rect::new(left, top, left + width, bottom)
+    };
+    let split = if any_tabs { split } else { Rect::default() };
+    (search, sidebar, split)
+}
+
+/// The top bar's search box, which opens the command palette: an outlined
+/// box with a magnifier, what it searches, and the palette's shortcut.
+fn draw_search(canvas: &mut dyn Canvas, rect: Rect, shortcut: &str, theme: &Theme, hovered: bool) {
+    if rect.width() <= 0.0 {
+        return;
+    }
+    // Secondary text on the bar's own color, as the menus' shortcuts are,
+    // so it meets the same contrast.
+    let (background, color) = if hovered {
+        (
+            theme.hover_background,
+            theme.on_highlight(theme.primary_text),
+        )
+    } else {
+        (theme.panel_background, theme.secondary_text)
+    };
+    canvas.fill_rounded(rect, 6.0, theme.border);
+    canvas.fill_rounded(
+        Rect::new(
+            rect.left + 1.0,
+            rect.top + 1.0,
+            rect.right - 1.0,
+            rect.bottom - 1.0,
+        ),
+        5.0,
+        background,
+    );
+    let icon_left = rect.left + 10.0;
+    let icon_width = canvas.text_width(SEARCH_ICON, FontRole::Icon);
+    canvas.text(
+        SEARCH_ICON,
+        Rect::new(icon_left, rect.top, icon_left + icon_width, rect.bottom),
+        TextStyle::new(FontRole::Icon, Align::Left),
+        color,
+    );
+    let label_left = icon_left + icon_width + 8.0;
+    let mut label_right = rect.right - 10.0;
+    let shortcut_width = canvas.text_width(shortcut, FontRole::Ui);
+    // The shortcut gives way first, when the box is too narrow for both.
+    if !shortcut.is_empty() && label_right - shortcut_width - label_left >= 80.0 {
+        canvas.text(
+            shortcut,
+            Rect::new(
+                label_right - shortcut_width,
+                rect.top,
+                label_right,
+                rect.bottom,
+            ),
+            UI_LEFT,
+            color,
+        );
+        label_right -= shortcut_width + 12.0;
+    }
+    let label = Rect::new(label_left, rect.top, label_right, rect.bottom);
+    canvas.push_clip(label);
+    canvas.text(SEARCH_LABEL, label, UI_LEFT, color);
+    canvas.pop_clip();
+}
+
+/// A top bar toggle: a window's outline, divided where the pane it stands
+/// for ends, at `divide` of its width. It's filled while on, as an active
+/// severity chip is. Straight lines in whole pixels keep it crisp at any
+/// scale, and need no glyph that only some versions of Windows have.
+fn draw_toggle(
+    canvas: &mut dyn Canvas,
+    rect: Rect,
+    divide: f32,
+    on: bool,
+    theme: &Theme,
+    hovered: bool,
+) {
+    if rect.width() <= 0.0 {
+        return;
+    }
+    let color = if on {
+        canvas.fill_rounded(rect, 4.0, theme.chip_active_background);
+        theme.chip_active_text
+    } else if hovered {
+        canvas.fill_rounded(rect, 4.0, theme.hover_background);
+        theme.on_highlight(theme.primary_text)
+    } else {
+        theme.secondary_text
+    };
+    let (width, height) = (14.0, 11.0);
+    let left = (rect.left + (rect.width() - width) / 2.0).round();
+    let top = (rect.top + (rect.height() - height) / 2.0).round();
+    let (right, bottom) = (left + width, top + height);
+    let middle = (left + width * divide).round();
+    for line in [
+        Rect::new(left, top, right, top + 1.0),
+        Rect::new(left, bottom - 1.0, right, bottom),
+        Rect::new(left, top, left + 1.0, bottom),
+        Rect::new(right - 1.0, top, right, bottom),
+        Rect::new(middle, top, middle + 1.0, bottom),
+    ] {
+        canvas.fill_rect(line, color);
+    }
+}
+
 /// Draws a small button as chips are drawn, with its text in the middle.
 fn draw_button(canvas: &mut dyn Canvas, rect: Rect, text: &str, theme: &Theme, hovered: bool) {
     if rect.width() <= 0.0 {
@@ -428,6 +594,10 @@ fn draw_button(canvas: &mut dyn Canvas, rect: Rect, text: &str, theme: &Theme, h
 #[derive(Clone, Copy, Debug, Default)]
 struct Layout {
     menu: Rect,
+    /// The top bar's search box and toggles.
+    search: Rect,
+    sidebar_button: Rect,
+    split_button: Rect,
     tabs: Rect,
     filter: Rect,
     find: Rect,
@@ -3735,6 +3905,9 @@ impl Workspace {
                 return;
             }
         }
+        if self.top_bar_event(event, commands) {
+            return;
+        }
         if self.shortcut_panel.is_some() {
             self.shortcut_event(event, commands);
             return;
@@ -4424,6 +4597,11 @@ impl Workspace {
         let menu_bar = area.take_top(snap(menu::BAR_HEIGHT, scale));
         self.menu.menus = self.build_menus();
         self.menu.arrange(menu_bar, size.1, canvas);
+        let menus_right = (self.menu.menus.len().checked_sub(1))
+            .and_then(|last| self.menu.title_rect(last))
+            .map_or(menu_bar.left, |title| title.right);
+        let (search, sidebar_button, split_button) =
+            top_bar_buttons(menu_bar, menus_right, !self.tabs.is_empty());
         if self.show_sidebar {
             self.sidebar
                 .rebuild(&self.tabs, self.active, &self.settings, &self.waker);
@@ -4530,6 +4708,9 @@ impl Workspace {
         self.size = size;
         self.layout = Layout {
             menu: menu_bar,
+            search,
+            sidebar_button,
+            split_button,
             tabs,
             filter: focused.filter,
             find: focused.find,
@@ -4862,6 +5043,21 @@ impl Workspace {
         }
 
         self.menu.draw_bar(canvas, layout.menu, theme);
+        let hover = self.button_hover;
+        draw_search(
+            canvas,
+            layout.search,
+            &self.keymap.label_for(command::PALETTE),
+            theme,
+            hover == Some(BarButton::Search),
+        );
+        for (button, rect, divide) in [
+            (BarButton::Sidebar, layout.sidebar_button, 1.0 / 3.0),
+            (BarButton::Split, layout.split_button, 0.5),
+        ] {
+            let on = self.toggled(button).unwrap_or(false);
+            draw_toggle(canvas, rect, divide, on, theme, hover == Some(button));
+        }
         self.menu.draw_popup(canvas, theme);
         if let Some(open) = &self.row_menu {
             open.menu.draw(canvas, theme);
@@ -4902,7 +5098,8 @@ impl Workspace {
         self.layout.find
     }
 
-    /// The buttons showing for the active tab, with where each one is.
+    /// The buttons showing, in the top bar and for the active tab, with where
+    /// each one is.
     pub fn bar_buttons(&self) -> impl Iterator<Item = (BarButton, Rect)> {
         let layout = &self.layout;
         [
@@ -4913,6 +5110,9 @@ impl Workspace {
             (BarButton::ClearFind, layout.find_clear),
             (BarButton::FilterHistory, layout.filter_history),
             (BarButton::FindHistory, layout.find_history),
+            (BarButton::Search, layout.search),
+            (BarButton::Sidebar, layout.sidebar_button),
+            (BarButton::Split, layout.split_button),
         ]
         .into_iter()
         .filter(|(_, rect)| rect.width() > 0.0)
@@ -4922,6 +5122,54 @@ impl Workspace {
         self.bar_buttons()
             .find(|(_, rect)| rect.contains(point))
             .map(|(button, _)| button)
+    }
+
+    /// Whether a toggle in the top bar is on, or `None` for any other button.
+    pub fn toggled(&self, button: BarButton) -> Option<bool> {
+        match button {
+            BarButton::Sidebar => Some(self.show_sidebar),
+            BarButton::Split => Some(self.split.is_some()),
+            _ => None,
+        }
+    }
+
+    /// Runs a top bar button that was clicked, and follows which one the
+    /// mouse is over. Returns true if the event was a press on one, which
+    /// nothing below the bar should see.
+    fn top_bar_event(&mut self, event: Event, commands: &mut Commands) -> bool {
+        let top_button_at = |workspace: &Self, point: Point| {
+            workspace
+                .button_at(point)
+                .filter(|button| button.in_top_bar())
+        };
+        match event {
+            Event::MouseDown(point, button, _) => {
+                let Some(pressed) = top_button_at(self, point) else {
+                    return false;
+                };
+                if button == MouseButton::Left {
+                    self.run_command(pressed.command(), commands);
+                }
+                commands.redraw();
+                commands.accessibility_changed();
+                true
+            }
+            // The second press of a quick double click is taken too, so it
+            // can't reach whatever is below.
+            Event::DoubleClick(point, _) => top_button_at(self, point).is_some(),
+            Event::MouseMove(point) => {
+                let over_bar = self.layout.menu.contains(point);
+                if over_bar || self.button_hover.is_some_and(BarButton::in_top_bar) {
+                    let hover = top_button_at(self, point);
+                    if hover != self.button_hover {
+                        self.button_hover = hover;
+                        commands.redraw();
+                    }
+                }
+                false
+            }
+            _ => false,
+        }
     }
 
     pub fn tab_titles(&self) -> Vec<String> {
@@ -6009,7 +6257,7 @@ mod tests {
     }
 
     #[test]
-    fn the_start_page_has_no_bar_buttons() {
+    fn the_start_page_has_only_the_top_bar_buttons() {
         let mut workspace = workspace();
         workspace.draw(
             &mut RecordingCanvas::new(),
@@ -6017,7 +6265,66 @@ mod tests {
             1.0,
             &mut Commands::default(),
         );
-        assert_eq!(workspace.bar_buttons().count(), 0);
+        let buttons: Vec<BarButton> = workspace.bar_buttons().map(|(button, _)| button).collect();
+        assert_eq!(
+            buttons,
+            [BarButton::Search, BarButton::Sidebar],
+            "no split with no log open"
+        );
+    }
+
+    #[test]
+    fn the_top_bar_buttons_work_whatever_is_open_below_them() {
+        let redraw = |workspace: &mut Workspace| {
+            workspace.draw(
+                &mut RecordingCanvas::new(),
+                SIZE,
+                1.0,
+                &mut Commands::default(),
+            );
+        };
+        // The start page takes every click below the tabs, but not these.
+        let mut workspace = workspace();
+        redraw(&mut workspace);
+        click_button(&mut workspace, BarButton::Search);
+        assert!(workspace.palette.is_some(), "search opens the palette");
+        // With the palette open, the sidebar's toggle still works.
+        click_button(&mut workspace, BarButton::Sidebar);
+        assert!(workspace.show_sidebar);
+        assert_eq!(workspace.toggled(BarButton::Sidebar), Some(true));
+        redraw(&mut workspace);
+        click_button(&mut workspace, BarButton::Sidebar);
+        assert!(!workspace.show_sidebar);
+        assert_eq!(workspace.toggled(BarButton::Search), None);
+
+        // With one log open, split view asks for the log to show beside it.
+        let (_dir, mut workspace) = opened(10);
+        assert_eq!(workspace.toggled(BarButton::Split), Some(false));
+        click_button(&mut workspace, BarButton::Split);
+        assert_eq!(workspace.split_beside, Some(0));
+    }
+
+    #[test]
+    fn the_search_box_is_centered_and_gives_way_to_the_menus_and_toggles() {
+        let wide = Rect::new(0.0, 0.0, 1600.0, 32.0);
+        let (search, sidebar, split) = top_bar_buttons(wide, 220.0, true);
+        assert_eq!(search.width(), SEARCH_WIDTH);
+        assert_eq!(search.left + search.width() / 2.0, 800.0, "centered");
+        assert_eq!(split.right, wide.right - MARGIN);
+        assert!(sidebar.right < split.left && search.right < sidebar.left);
+        // Where centering would cover the menus, it starts after them.
+        let (search, ..) = top_bar_buttons(Rect::new(0.0, 0.0, 700.0, 32.0), 300.0, true);
+        assert_eq!(search.left, 312.0);
+        assert!(search.width() < SEARCH_WIDTH);
+        // Too narrow for it, the toggles stay and Ctrl+K still searches.
+        let narrow = Rect::new(0.0, 0.0, 400.0, 32.0);
+        let (search, sidebar, split) = top_bar_buttons(narrow, 220.0, true);
+        assert_eq!(search, Rect::default());
+        assert!(sidebar.width() > 0.0 && split.width() > 0.0);
+        // With no log open there's nothing to split, and the sidebar's toggle stays put.
+        let (_, alone, split) = top_bar_buttons(narrow, 220.0, false);
+        assert_eq!(split, Rect::default());
+        assert_eq!(alone, sidebar);
     }
 
     #[test]

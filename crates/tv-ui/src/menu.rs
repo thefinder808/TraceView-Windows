@@ -6,7 +6,8 @@ use crate::geometry::{Point, Rect};
 use crate::input::{Event, Key, MouseButton};
 use crate::theme::Theme;
 
-pub const BAR_HEIGHT: f32 = 24.0;
+/// Tall enough for the search box and buttons the app adds to the bar.
+pub const BAR_HEIGHT: f32 = 32.0;
 const ITEM_HEIGHT: f32 = 24.0;
 const SEPARATOR_HEIGHT: f32 = 9.0;
 const TITLE_PADDING: f32 = 10.0;
@@ -449,7 +450,13 @@ impl MenuBar {
         for (index, (menu, rect)) in self.menus.iter().zip(&self.title_rects).enumerate() {
             let active = self.open == Some(index) || (self.focused && self.title_focus == index);
             let color = if active {
-                canvas.fill_rect(*rect, theme.hover_background);
+                let fill = Rect::new(
+                    rect.left + 2.0,
+                    rect.top + 4.0,
+                    rect.right - 2.0,
+                    rect.bottom - 4.0,
+                );
+                canvas.fill_rounded(fill, 4.0, theme.hover_background);
                 theme.on_highlight(theme.primary_text)
             } else {
                 theme.primary_text

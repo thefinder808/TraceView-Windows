@@ -20,6 +20,9 @@ const SWATCH_SIZE: f32 = 12.0;
 const MIN_DETAIL_WIDTH: f32 = 24.0;
 const ELLIPSIS: &str = "\u{2026}";
 const UI_LEFT: TextStyle = TextStyle::new(FontRole::Ui, Align::Left);
+const HEADING: TextStyle = TextStyle::new(FontRole::UiStrong, Align::Left);
+/// How far a selected or hovered entry's rounded fill stands in from the edges.
+const FILL_INSET: f32 = 4.0;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ListItem {
@@ -441,8 +444,8 @@ impl ListView {
                         rect.right - RIGHT_PADDING,
                         rect.bottom,
                     );
-                    let (title, _) = fit(canvas, title, text.width(), FontRole::Ui);
-                    canvas.text(&title, text, UI_LEFT, theme.section_text);
+                    let (title, _) = fit(canvas, title, text.width(), FontRole::UiStrong);
+                    canvas.text(&title, text, HEADING, theme.section_text);
                 }
                 ListItem::Entry { .. } => self.draw_entry(canvas, theme, focused, index, rect),
             }
@@ -489,7 +492,13 @@ impl ListView {
             (None, theme.primary_text, theme.secondary_text)
         };
         if let Some(color) = background {
-            canvas.fill_rect(rect, color);
+            let fill = Rect::new(
+                rect.left + FILL_INSET,
+                rect.top + 1.0,
+                rect.right - FILL_INSET,
+                rect.bottom - 1.0,
+            );
+            canvas.fill_rounded(fill, 4.0, color);
         }
         let mut text = Rect::new(
             rect.left + ENTRY_INDENT,
@@ -851,16 +860,26 @@ mod tests {
         let mut list = list(AREA);
         key(&mut list, Key::Down);
         let row = list.item_rect(1).unwrap();
+        // Rounded, and standing in from the row's edges.
+        let fill = Rect::new(
+            row.left + FILL_INSET,
+            row.top + 1.0,
+            row.right - FILL_INSET,
+            row.bottom - 1.0,
+        );
         let theme = Theme::CLASSIC;
         let focused = drawn(&list, true);
-        assert!(focused.ops.contains(&DrawOp::Fill(row, theme.selected_row)));
+        assert!(focused
+            .ops
+            .contains(&DrawOp::Rounded(fill, 4.0, theme.selected_row)));
         let unfocused = drawn(&list, false);
         assert!(unfocused
             .ops
-            .contains(&DrawOp::Fill(row, theme.hover_background)));
+            .contains(&DrawOp::Rounded(fill, 4.0, theme.hover_background)));
         assert!(!unfocused
             .ops
-            .contains(&DrawOp::Fill(row, theme.selected_row)));
+            .iter()
+            .any(|op| matches!(op, DrawOp::Rounded(_, _, color) if *color == theme.selected_row)));
     }
 
     #[test]
