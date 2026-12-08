@@ -23,6 +23,9 @@ const UI_LEFT: TextStyle = TextStyle::new(FontRole::Ui, Align::Left);
 const HEADING: TextStyle = TextStyle::new(FontRole::UiStrong, Align::Left);
 /// How far a selected or hovered entry's rounded fill stands in from the edges.
 const FILL_INSET: f32 = 4.0;
+/// The space between columns.
+pub const COLUMN_GAP: f32 = 16.0;
+const UI_RIGHT: TextStyle = TextStyle::new(FontRole::Ui, Align::Right);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ListItem {
@@ -36,7 +39,29 @@ pub enum ListItem {
         id: u32,
         /// A square of color before the label, such as a highlight rule's.
         swatch: Option<Color>,
+        /// Values for the list's columns, left to right. While the list
+        /// shows columns, these are drawn in place of the detail, which a
+        /// screen reader still reads.
+        cells: Vec<Cell>,
     },
+}
+
+/// A value in one of a list's columns, drawn right-aligned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cell {
+    pub text: String,
+    /// Drawn in the label's color, as a count worth noticing. Others are in
+    /// the detail's dimmer one.
+    pub strong: bool,
+}
+
+impl Cell {
+    pub fn new(text: &str, strong: bool) -> Self {
+        Self {
+            text: text.to_string(),
+            strong,
+        }
+    }
 }
 
 impl ListItem {
@@ -50,6 +75,7 @@ impl ListItem {
             detail: detail.to_string(),
             id,
             swatch: None,
+            cells: Vec::new(),
         }
     }
 
@@ -57,6 +83,14 @@ impl ListItem {
     pub fn with_swatch(mut self, color: Color) -> Self {
         if let ListItem::Entry { swatch, .. } = &mut self {
             *swatch = Some(color);
+        }
+        self
+    }
+
+    /// The same entry with values for the list's columns.
+    pub fn with_cells(mut self, values: Vec<Cell>) -> Self {
+        if let ListItem::Entry { cells, .. } = &mut self {
+            *cells = values;
         }
         self
     }
@@ -105,6 +139,9 @@ pub struct ListView {
     trailing: f32,
     /// What the list is drawn on, if not the sidebar's color.
     background: Option<Color>,
+    /// The widths of columns at each entry's right end, left to right, for
+    /// entries' cells. Empty for none.
+    columns: Vec<f32>,
 }
 
 /// Shortens `text` to fit `width`, ending it with an ellipsis. Text that fits
@@ -223,6 +260,30 @@ impl ListView {
     /// Draws the list on another color than the sidebar's, as for a popup.
     pub fn set_background(&mut self, color: Color) {
         self.background = Some(color);
+    }
+
+    /// Shows columns at each entry's right end, this wide, left to right,
+    /// for entries' cells. An empty list of widths shows none.
+    pub fn set_columns(&mut self, widths: Vec<f32>) {
+        self.columns = widths;
+    }
+
+    /// Where each column is across the list, as its left and right edges,
+    /// for a header to line up with.
+    pub fn column_spans(&self) -> Vec<(f32, f32)> {
+        let mut right = self.body.right - RIGHT_PADDING - self.trailing;
+        let mut spans: Vec<(f32, f32)> = self
+            .columns
+            .iter()
+            .rev()
+            .map(|width| {
+                let span = (right - width, right);
+                right -= width + COLUMN_GAP;
+                span
+            })
+            .collect();
+        spans.reverse();
+        spans
     }
 
     pub fn hovered(&self) -> Option<usize> {
@@ -470,10 +531,16 @@ impl ListView {
             label,
             detail,
             swatch,
+            cells,
             ..
         } = &self.items[index]
         else {
             return;
+        };
+        let spans = if cells.is_empty() {
+            Vec::new()
+        } else {
+            self.column_spans()
         };
         let selected = self.selected == Some(index);
         let (background, label_color, detail_color) = if selected && focused {
@@ -528,10 +595,24 @@ impl ListView {
             );
             text.left += SWATCH_SIZE + DETAIL_GAP;
         }
+        // Columns take the entry's right end, in place of the detail.
+        let detail_shown = spans.is_empty();
+        if let Some(&(first, _)) = spans.first() {
+            text.right = (first - COLUMN_GAP).max(text.left);
+            for (cell, (left, right)) in cells.iter().zip(spans) {
+                let color = if cell.strong {
+                    label_color
+                } else {
+                    detail_color
+                };
+                let room = Rect::new(left, rect.top, right, rect.bottom);
+                canvas.text(&cell.text, room, UI_RIGHT, color);
+            }
+        }
         let (label, label_width) = fit(canvas, label, text.width(), FontRole::Ui);
         canvas.text(&label, text, UI_LEFT, label_color);
         let detail_left = text.left + label_width + DETAIL_GAP;
-        if !detail.is_empty() && text.right - detail_left >= MIN_DETAIL_WIDTH {
+        if detail_shown && !detail.is_empty() && text.right - detail_left >= MIN_DETAIL_WIDTH {
             let room = Rect::new(detail_left, rect.top, text.right, rect.bottom);
             let (detail, _) = fit(canvas, detail, room.width(), FontRole::Ui);
             canvas.text(&detail, room, UI_LEFT, detail_color);
@@ -853,6 +934,48 @@ mod tests {
             })
             .collect();
         assert_eq!(headings, vec!["OPEN", "NEARBY", "WINDOWS", "RECENT"]);
+    }
+
+    #[test]
+    fn columns_draw_cells_in_place_of_the_detail() {
+        let entry = ListItem::entry("a.log", "1 error · 2 KB", 1)
+            .with_cells(vec![Cell::new("1", true), Cell::new("2 KB", false)]);
+        let mut list = ListView::new(vec![entry]);
+        list.set_columns(vec![30.0, 50.0]);
+        list.arrange(AREA);
+        let right = AREA.right - RIGHT_PADDING;
+        assert_eq!(
+            list.column_spans(),
+            [
+                (right - 50.0 - COLUMN_GAP - 30.0, right - 50.0 - COLUMN_GAP),
+                (right - 50.0, right)
+            ]
+        );
+        let theme = Theme::CLASSIC;
+        let canvas = drawn(&list, false);
+        let drawn_as = |text: &str| {
+            canvas.ops.iter().find_map(|op| match op {
+                DrawOp::Text(drawn, rect, style, color) if drawn == text => {
+                    Some((*rect, *style, *color))
+                }
+                _ => None,
+            })
+        };
+        let (rect, style, color) = drawn_as("1").expect("the count");
+        assert_eq!(
+            (rect.left, style, color),
+            (list.column_spans()[0].0, UI_RIGHT, theme.primary_text)
+        );
+        assert_eq!(
+            drawn_as("2 KB").map(|(.., color)| color),
+            Some(theme.secondary_text)
+        );
+        assert_eq!(drawn_as("1 error · 2 KB"), None, "the cells replace it");
+
+        // Without columns, the detail shows as before.
+        list.set_columns(Vec::new());
+        list.arrange(AREA);
+        assert!(drawn(&list, false).texts().contains(&"1 error · 2 KB"));
     }
 
     #[test]
