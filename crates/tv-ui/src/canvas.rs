@@ -11,6 +11,15 @@ pub enum FontRole {
     Ui,
     /// Fixed-width log text.
     Grid,
+    /// Interface text in semibold, for headings and labels that stand out.
+    UiStrong,
+    /// A page's title, as on the start page: semibold and larger than
+    /// interface text, in proportion to it.
+    Title,
+    /// Windows' own icon font, so icons need no files of their own: Segoe
+    /// Fluent Icons on Windows 11, Segoe MDL2 Assets on Windows 10. A glyph
+    /// is a character in Unicode's private use area, such as `"\u{E721}"`.
+    Icon,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -34,6 +43,9 @@ impl TextStyle {
 pub trait Canvas {
     fn clear(&mut self, color: Color);
     fn fill_rect(&mut self, rect: Rect, color: Color);
+    /// Fills `rect` with its corners rounded to `radius`, smoothed so the
+    /// curves aren't jagged. A border is a larger fill with another inside it.
+    fn fill_rounded(&mut self, rect: Rect, radius: f32, color: Color);
     /// Draws one line of text, vertically centered and clipped to `rect`.
     fn text(&mut self, text: &str, rect: Rect, style: TextStyle, color: Color);
     fn push_clip(&mut self, rect: Rect);

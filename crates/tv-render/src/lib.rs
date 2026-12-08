@@ -14,11 +14,11 @@ use windows::Win32::Graphics::Direct2D::Common::{
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1DeviceContext, ID2D1Factory, ID2D1Factory1, ID2D1HwndRenderTarget,
     ID2D1RenderTarget, ID2D1SolidColorBrush, D2D1_ANTIALIAS_MODE_ALIASED,
-    D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
-    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET,
+    D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES,
     D2D1_PRESENT_OPTIONS_IMMEDIATELY, D2D1_RENDER_TARGET_PROPERTIES,
-    D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+    D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT,
     D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE,
 };
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
@@ -28,11 +28,12 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteFont1, IDWriteFontCollection,
     IDWriteLocalizedStrings, IDWriteTextFormat, IDWriteTextLayout, DWRITE_FACTORY_TYPE_SHARED,
-    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
-    DWRITE_LINE_METRICS, DWRITE_MEASURING_MODE, DWRITE_MEASURING_MODE_GDI_CLASSIC,
-    DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
-    DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_LINE_METRICS,
+    DWRITE_MEASURING_MODE, DWRITE_MEASURING_MODE_GDI_CLASSIC, DWRITE_MEASURING_MODE_NATURAL,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
@@ -82,6 +83,15 @@ impl Default for Fonts {
         }
     }
 }
+
+/// Windows' icon fonts, newest first: Windows 11 has the first, and Windows
+/// 10 the second, which Windows 11 keeps too.
+const ICON_FAMILIES: [&str; 2] = ["Segoe Fluent Icons", "Segoe MDL2 Assets"];
+
+/// How much larger than interface text a title and an icon are. Icon fonts
+/// are drawn sharpest at 16 pixels, which is the default interface size's.
+const TITLE_SCALE: f32 = 1.75;
+const ICON_SCALE: f32 = 4.0 / 3.0;
 
 /// An installed font family.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -168,6 +178,19 @@ pub fn installed_fonts() -> Vec<FontFamily> {
     families
 }
 
+/// The newest icon font installed here. With neither, icons draw as boxes.
+fn icon_family(write: &IDWriteFactory) -> &'static str {
+    let collection = system_fonts(write).ok();
+    ICON_FAMILIES
+        .into_iter()
+        .find(|family| {
+            collection
+                .as_ref()
+                .is_some_and(|collection| has_family(collection, family))
+        })
+        .unwrap_or(ICON_FAMILIES[1])
+}
+
 /// True if a font family by this name is installed here.
 pub fn is_installed(family: &str) -> bool {
     // SAFETY: creating the shared factory has no preconditions.
@@ -213,6 +236,8 @@ pub struct Renderer {
     /// The fonts drawn with: what was asked for, with any family that isn't
     /// installed replaced by the default.
     fonts: Fonts,
+    /// The icon font, which isn't a setting.
+    icon_family: &'static str,
     /// What `set_fonts` was last given, so repeating it costs nothing.
     requested: Fonts,
     formats: HashMap<(FontRole, Align, bool), IDWriteTextFormat>,
@@ -462,9 +487,11 @@ impl Renderer {
         height: u32,
         dpi: f32,
     ) -> Self {
+        let icon_family = icon_family(&write);
         Self {
             factory,
             write,
+            icon_family,
             hwnd,
             order,
             active,
@@ -655,18 +682,16 @@ impl Renderer {
         if let Some(format) = self.formats.get(&key) {
             return Some(format.clone());
         }
-        let (family, size) = match style.font {
-            FontRole::Ui => (&self.fonts.ui_family, self.fonts.ui_size),
-            FontRole::Grid => (&self.fonts.grid_family, self.fonts.grid_size),
-        };
+        let (family, size, weight) = self.font_of(style.font);
+        let family = HSTRING::from(family);
         // SAFETY: the strings outlive the call and the factory is live.
         let format = unsafe {
             let format = self
                 .write
                 .CreateTextFormat(
-                    &HSTRING::from(family.as_str()),
+                    &family,
                     None,
-                    DWRITE_FONT_WEIGHT_NORMAL,
+                    weight,
                     DWRITE_FONT_STYLE_NORMAL,
                     DWRITE_FONT_STRETCH_NORMAL,
                     size,
@@ -694,6 +719,33 @@ impl Renderer {
         };
         self.formats.insert(key, format.clone());
         Some(format)
+    }
+
+    /// The family, size and weight each role draws in. Strong text and
+    /// titles are the interface font in semibold, and titles and icons are
+    /// sized in proportion to interface text, so they follow its setting.
+    fn font_of(&self, role: FontRole) -> (&str, f32, DWRITE_FONT_WEIGHT) {
+        let fonts = &self.fonts;
+        let ui = fonts.ui_family.as_str();
+        match role {
+            FontRole::Ui => (ui, fonts.ui_size, DWRITE_FONT_WEIGHT_NORMAL),
+            FontRole::Grid => (
+                &fonts.grid_family,
+                fonts.grid_size,
+                DWRITE_FONT_WEIGHT_NORMAL,
+            ),
+            FontRole::UiStrong => (ui, fonts.ui_size, DWRITE_FONT_WEIGHT_SEMI_BOLD),
+            FontRole::Title => (
+                ui,
+                (fonts.ui_size * TITLE_SCALE).round(),
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            ),
+            FontRole::Icon => (
+                self.icon_family,
+                (fonts.ui_size * ICON_SCALE).round(),
+                DWRITE_FONT_WEIGHT_NORMAL,
+            ),
+        }
     }
 
     /// GDI-style measuring is sharpest at 100% scale. Natural spacing suits
@@ -767,6 +819,29 @@ impl Canvas for Renderer {
             self.target
                 .target
                 .FillRectangle(&to_d2d_rect(rect), &self.target.brush);
+        }
+    }
+
+    fn fill_rounded(&mut self, rect: Rect, radius: f32, color: Color) {
+        let radius = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
+        if radius <= 0.0 {
+            self.fill_rect(rect, color);
+            return;
+        }
+        let rounded = D2D1_ROUNDED_RECT {
+            rect: to_d2d_rect(rect),
+            radiusX: radius,
+            radiusY: radius,
+        };
+        // SAFETY: called between BeginDraw and EndDraw, with locals as arguments.
+        unsafe {
+            let target = &self.target.target;
+            self.target.brush.SetColor(&to_d2d_color(color));
+            // Smoothed only while the curve is drawn. Everything else stays
+            // aliased, which keeps rows crisp at fractional display scales.
+            target.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            target.FillRoundedRectangle(&rounded, &self.target.brush);
+            target.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
         }
     }
 
@@ -849,10 +924,7 @@ impl Canvas for Renderer {
         if let Some(width) = self.char_widths.get(&font) {
             return *width;
         }
-        let fallback = match font {
-            FontRole::Ui => self.fonts.ui_size * 0.6,
-            FontRole::Grid => self.fonts.grid_size * 0.6,
-        };
+        let fallback = self.font_of(font).1 * 0.6;
         let width = match self.text_width("0000000000", font) {
             measured if measured > 0.0 => measured / 10.0,
             _ => fallback,
@@ -865,10 +937,7 @@ impl Canvas for Renderer {
         if let Some(height) = self.line_heights.get(&font) {
             return *height;
         }
-        let size = match font {
-            FontRole::Ui => self.fonts.ui_size,
-            FontRole::Grid => self.fonts.grid_size,
-        };
+        let size = self.font_of(font).1;
         let height = match self.measure("Ag", font) {
             Some(metrics) if metrics.height > 0.0 => metrics.height,
             _ => size * 1.3,
@@ -1143,6 +1212,116 @@ mod tests {
         let pixels = renderer.rgba_pixels().unwrap();
         assert_eq!(pixel(&pixels, 200, 99, 99), [0, 0, 0xFF]);
         assert_eq!(pixel(&pixels, 200, 101, 101), [0xFF, 0xFF, 0xFF]);
+    }
+
+    #[test]
+    fn rounded_fills_curve_their_corners_and_leave_other_fills_crisp() {
+        let (red, white) = ([0xFF, 0, 0], [0xFF, 0xFF, 0xFF]);
+        let mut renderer = Renderer::offscreen(100, 100, 96.0).unwrap();
+        renderer.begin();
+        renderer.clear(Color::rgb(0xFFFFFF));
+        renderer.fill_rounded(
+            Rect::new(10.0, 10.0, 90.0, 60.0),
+            12.0,
+            Color::rgb(0xFF0000),
+        );
+        // Half a pixel off the grid, which only smoothing would blend.
+        renderer.fill_rect(Rect::new(0.5, 70.0, 40.5, 80.0), Color::rgb(0x00FF00));
+        // A radius past half the height makes the ends round.
+        renderer.fill_rounded(
+            Rect::new(50.0, 70.0, 90.0, 80.0),
+            50.0,
+            Color::rgb(0x0000FF),
+        );
+        renderer.end().unwrap();
+        let pixels = renderer.rgba_pixels().unwrap();
+        let at = |x, y| pixel(&pixels, 100, x, y);
+        assert_eq!(at(50, 35), red);
+        assert_eq!(at(50, 10), red, "straight edges stay on the pixel grid");
+        assert_eq!(at(10, 35), red);
+        assert_eq!(at(10, 10), white, "the corner is cut away");
+        let blended = (10..22)
+            .flat_map(|x| (10..22).map(move |y| (x, y)))
+            .any(|(x, y)| ![red, white].contains(&at(x, y)));
+        assert!(blended, "the curve is smoothed");
+        for x in [0, 1, 40] {
+            let color = at(x, 75);
+            assert!(
+                color == [0, 0xFF, 0] || color == white,
+                "x {x}: square fills stay aliased, got {color:?}"
+            );
+        }
+        assert_eq!(at(70, 75), [0, 0, 0xFF]);
+        assert_eq!(at(50, 70), white, "the radius is held to half the height");
+    }
+
+    #[test]
+    fn strong_text_is_semibold_and_titles_follow_the_window_font() {
+        let mut renderer = Renderer::offscreen(100, 40, 96.0).unwrap();
+        renderer.begin();
+        renderer.clear(Color::rgb(0xFFFFFF));
+        for (role, top) in [(FontRole::Ui, 0.0), (FontRole::UiStrong, 20.0)] {
+            let style = TextStyle::new(role, Align::Left);
+            let area = Rect::new(0.0, top, 100.0, top + 20.0);
+            renderer.text("Recent logs", area, style, Color::rgb(0));
+        }
+        renderer.end().unwrap();
+        let pixels = renderer.rgba_pixels().unwrap();
+        // Semibold may measure the same at small sizes, but it's darker.
+        let ink = |rows: Range<u32>| -> u32 {
+            rows.flat_map(|y| (0..100).map(move |x| (x, y)))
+                .map(|(x, y)| 255 - u32::from(pixel(&pixels, 100, x, y)[1]))
+                .sum()
+        };
+        let (normal, strong) = (ink(0..20), ink(20..40));
+        assert!(
+            strong > normal * 21 / 20,
+            "semibold {strong} against {normal}"
+        );
+        assert_eq!(
+            renderer.line_height(FontRole::UiStrong),
+            renderer.line_height(FontRole::Ui),
+            "the same size"
+        );
+        let title = renderer.line_height(FontRole::Title);
+        assert!(
+            title > renderer.line_height(FontRole::Ui) * 1.5,
+            "a title is larger"
+        );
+        renderer.set_fonts(Fonts {
+            ui_size: 15.0,
+            ..Fonts::default()
+        });
+        assert!(renderer.line_height(FontRole::Title) > title);
+    }
+
+    #[test]
+    fn icons_draw_from_windows_icon_font() {
+        let mut renderer = Renderer::offscreen(40, 40, 96.0).unwrap();
+        assert!(ICON_FAMILIES.contains(&renderer.icon_family));
+        if !is_installed(renderer.icon_family) {
+            eprintln!("No icon font here, so icons can't be checked");
+            return;
+        }
+        renderer.begin();
+        renderer.clear(Color::rgb(0xFFFFFF));
+        let search = "\u{E721}";
+        let style = TextStyle::new(FontRole::Icon, Align::Left);
+        renderer.text(
+            search,
+            Rect::new(0.0, 0.0, 40.0, 40.0),
+            style,
+            Color::rgb(0),
+        );
+        renderer.end().unwrap();
+        let pixels = renderer.rgba_pixels().unwrap();
+        let ink = (0..40)
+            .flat_map(|x| (0..40).map(move |y| (x, y)))
+            .filter(|&(x, y)| pixel(&pixels, 40, x, y)[0] < 128)
+            .count();
+        assert!(ink > 20, "the search icon drew {ink} dark pixels");
+        let width = renderer.text_width(search, FontRole::Icon);
+        assert!((12.0..=20.0).contains(&width), "measured {width}");
     }
 
     #[test]
