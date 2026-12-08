@@ -9,6 +9,8 @@ use std::ops::Range;
 pub enum DrawOp {
     Clear(Color),
     Fill(Rect, Color),
+    /// A rounded fill, with its corner radius.
+    Rounded(Rect, f32, Color),
     Text(String, Rect, TextStyle, Color),
     PushClip(Rect),
     PopClip,
@@ -59,6 +61,10 @@ impl Canvas for RecordingCanvas {
 
     fn fill_rect(&mut self, rect: Rect, color: Color) {
         self.ops.push(DrawOp::Fill(rect, color));
+    }
+
+    fn fill_rounded(&mut self, rect: Rect, radius: f32, color: Color) {
+        self.ops.push(DrawOp::Rounded(rect, radius, color));
     }
 
     fn text(&mut self, text: &str, rect: Rect, style: TextStyle, color: Color) {

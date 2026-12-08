@@ -114,6 +114,8 @@ crates/
 
 A widget tree is kept in memory, and any change redraws the whole window. That's the simplest approach, and at about 4 ms for a 4K frame there's no need for anything cleverer. Nothing draws when nothing changes, which gives 0% idle CPU. Live tail draws at most 60 times a second, however fast rows arrive.
 
+Edges are drawn without smoothing, so row backgrounds stay crisp at display scales such as 150%. Rounded corners are the exception: each is smoothed while it's drawn, then smoothing goes off again.
+
 ### Threads
 
 Goal one says never make someone wait, so the UI thread never touches the disk.
@@ -593,6 +595,19 @@ For logs read all day, such as `WUAHandler.log` and `UpdatesDeployment.log`, whe
 - **News goes in the status bar,** as other notices do: a version installed for next time, or one out for a copy that doesn't update itself. An automatic check that finds nothing, or can't reach GitHub, says nothing.
 - **A check someone asked for answers in a box,** including when the copy is up to date, isn't a signed release, or was turned off by an administrator, and why a download was refused.
 - **Updates install without asking,** and take effect at the next launch, so nothing changes under an open window. Asking first was the other choice. Installing won because an update can only put a newer, checked build from the same publisher in place of the copy setup installed.
+
+## Facelift
+
+A new look, planned in mockups and built in steps:
+
+1. **Drawing:** rounded corners, semibold and title text, and icons from Windows' own icon font. Nothing looks different yet.
+2. **Two themes,** Graphite (dark) and Paper (light), alongside the five there are.
+3. **The top bar, tabs and sidebar:** a search button for the command palette, and buttons that show or hide the sidebar and split view.
+4. **The log's pane:** severity chips beside the filter and find boxes, the histogram, level labels and the status bar.
+5. **The details pane:** its fields on one line, buttons for its row, and a card for error codes.
+6. **The start page, a folder's logs, and Hide rows starting with...**
+
+The bars above and below the log stay no taller than before, so as many rows show. Classic stays the theme for light mode, and the window frame stays Windows' own.
 
 ## Milestones
 
