@@ -25,6 +25,8 @@ These become automated checks, like the engine's limits.
 ```
 +--------------------------------------------------------------------+
 | TraceView - PolicyAgent.log                               _  []  X |  native frame, themed
++--------------------------------------------------------------------+
+| File Edit View Tools Help [Search commands and logs Ctrl+K] [|][|] |  top bar
 +----------+---------------------------------------------------------+
 | OPEN     | PolicyAgent.log * | ccmexec.log *  | +                  |  tabs, with a live dot
 |  Policy..|---------------------------------------------------------|
@@ -205,8 +207,8 @@ The launch figure has no log open. A log with a cached index adds about 50-110 m
 
 **What it does:**
 
-- **Tabs.** Logs open from the Open dialog, which takes several files at once, from drag and drop, or from the command line. Ctrl+Tab and Ctrl+1-9 switch tabs. Ctrl+W or a middle-click closes one.
-- **Menu bar.** File, Edit, View and Tools, all usable from the keyboard with Alt or F10.
+- **Tabs.** Logs open from the Open dialog, which takes several files at once, from drag and drop, or from the command line. Ctrl+Tab and Ctrl+1-9 switch tabs. Ctrl+W or a middle-click closes one. The active tab is a card with rounded top corners that joins the log below it.
+- **Menu bar.** File, Edit, View and Tools, all usable from the keyboard with Alt or F10. Beside them, a search box opens the command palette, and at the right end two toggles show or hide the sidebar and split view. They work whatever is open below, as the menus do. A narrow window drops the search box first, and Ctrl+K still opens the palette. Screen readers find all three as buttons after the menus, and the toggles say whether they're on.
 - **Filter** (Ctrl+Shift+F). Takes words, "quoted phrases", `/regex/`, `level:`, `component:`, `thread:`, `from:` and `to:`. The old filter stays on screen until a new one finishes.
 - **Find** (Ctrl+F, F3, Shift+F3). Matching rows are highlighted and counted, as in "3 of 120", which also covers CMTrace's Highlight. Ctrl+E and Ctrl+Shift+E jump between errors. Later, ▲ and ▼ buttons beside the box did what Shift+F3 and F3 do, leaving focus in the box. Later still, the Filter and Find boxes got a × at their right end while they have text. It empties the box, which for Filter shows every row again, and moves focus there, ready for new text. The text stops short of it, and a screen reader reads it right after its box. Later, a ▾ beside it opened [each box's history](#search-history).
 - **Details pane.** Shows the selected row's fields and whole message, and what Windows says its error codes mean. Later, [its text could be selected and scrolled](#copying-messages-and-details-text).
@@ -255,7 +257,7 @@ The RDP window was minimized for these frame times, so they leave out presenting
 - **Event histogram** (View > Histogram): 60 buckets with errors stacked on top and warnings below.
   - Earlier spikes leave a shadow as a live log's range stretches.
   - Clicking a bucket selects its worst row.
-- **Sidebar** (Ctrl+B): open tabs, bookmarks across open logs, logs in the same folder, the usual Windows log folders that exist here, and recent logs.
+- **Sidebar** (Ctrl+B, or its toggle in the top bar): open tabs, bookmarks across open logs, logs in the same folder, the usual Windows log folders that exist here, and recent logs.
 - **Command palette** (Ctrl+K): every menu command with its shortcut, plus open tabs, recent logs and filter presets.
   - Typing `:` and a number goes to that row, which is what Ctrl+G opens it for.
 - **Bookmarks:** Ctrl+D toggles one, and F2 and Shift+F2 step through them. They're saved per file and listed in the sidebar. Right-clicking a row offers it too (see below).

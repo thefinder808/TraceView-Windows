@@ -6,7 +6,11 @@ use crate::input::{Event, MouseButton};
 use crate::list_view::elide;
 use crate::theme::Theme;
 
-pub const BAR_HEIGHT: f32 = 28.0;
+pub const BAR_HEIGHT: f32 = 32.0;
+/// The room above each tab, so the active one stands up from the strip.
+const TOP_GAP: f32 = 4.0;
+/// The active tab's top corners.
+const RADIUS: f32 = 6.0;
 const PADDING: f32 = 12.0;
 const CLOSE_SIZE: f32 = 16.0;
 const DOT_SIZE: f32 = 6.0;
@@ -60,7 +64,7 @@ impl TabBar {
         let mut left = bar.left;
         for width in widths {
             let rect = Rect::new(left, bar.top, left + width, bar.bottom);
-            let middle = (rect.top + rect.bottom) / 2.0;
+            let middle = (rect.top + TOP_GAP + rect.bottom) / 2.0;
             self.close_rects.push(Rect::new(
                 rect.right - PADDING / 2.0 - CLOSE_SIZE,
                 middle - CLOSE_SIZE / 2.0,
@@ -151,33 +155,50 @@ impl TabBar {
         );
         for (index, (tab, rect)) in tabs.iter().zip(&self.tab_rects).enumerate() {
             let is_active = index == active;
+            // Below the gap, where the tab's text sits.
+            let body = Rect::new(rect.left, rect.top + TOP_GAP, rect.right, rect.bottom);
             if is_active {
-                canvas.fill_rect(*rect, theme.grid_background);
+                // A card in the border color with the log's background inside,
+                // rounded at the top. It runs past the strip's bottom edge,
+                // which clips its lower corners, so it joins the log below.
+                canvas.push_clip(*rect);
+                let card = Rect::new(body.left, body.top, body.right, body.bottom + RADIUS);
+                canvas.fill_rounded(card, RADIUS, theme.border);
+                canvas.fill_rounded(
+                    Rect::new(
+                        card.left + 1.0,
+                        card.top + 1.0,
+                        card.right - 1.0,
+                        card.bottom,
+                    ),
+                    RADIUS - 1.0,
+                    theme.grid_background,
+                );
+                canvas.pop_clip();
+            } else if index + 1 != active {
+                // A divider between tabs, but not against the active one's edge.
                 canvas.fill_rect(
-                    Rect::new(rect.left, rect.top, rect.right, rect.top + 2.0),
-                    theme.accent,
+                    Rect::new(
+                        rect.right - 1.0,
+                        body.top + 5.0,
+                        rect.right,
+                        body.bottom - 5.0,
+                    ),
+                    theme.border,
                 );
             }
-            canvas.fill_rect(
-                Rect::new(
-                    rect.right - 1.0,
-                    rect.top + 6.0,
-                    rect.right,
-                    rect.bottom - 6.0,
-                ),
-                theme.border,
-            );
             let close = self.close_rects[index];
             let mut text_left = rect.left + PADDING;
             if tab.live {
-                let middle = (rect.top + rect.bottom) / 2.0;
-                canvas.fill_rect(
+                let middle = (body.top + body.bottom) / 2.0;
+                canvas.fill_rounded(
                     Rect::new(
                         text_left,
                         middle - DOT_SIZE / 2.0,
                         text_left + DOT_SIZE,
                         middle + DOT_SIZE / 2.0,
                     ),
+                    DOT_SIZE / 2.0,
                     theme.accent,
                 );
                 text_left += DOT_SIZE + 6.0;
@@ -187,13 +208,13 @@ impl TabBar {
             } else {
                 theme.secondary_text
             };
-            let label = Rect::new(text_left, rect.top, close.left - 4.0, rect.bottom);
+            let label = Rect::new(text_left, body.top, close.left - 4.0, body.bottom);
             let title = fitted(canvas, tab, label.width());
             canvas.push_clip(label);
             canvas.text(&title, label, UI_LEFT, text_color);
             canvas.pop_clip();
             let close_color = if self.hovered_close == Some(index) {
-                canvas.fill_rect(close, theme.hover_background);
+                canvas.fill_rounded(close, 4.0, theme.hover_background);
                 theme.on_highlight(theme.secondary_text)
             } else {
                 theme.secondary_text
@@ -292,6 +313,49 @@ mod tests {
             (rect.left + rect.right) / 2.0,
             (rect.top + rect.bottom) / 2.0,
         )
+    }
+
+    #[test]
+    fn the_active_tab_is_a_card_rounded_at_the_top_that_joins_the_log() {
+        use crate::recording::DrawOp;
+        let bar = arranged();
+        let theme = Theme::CLASSIC;
+        let mut canvas = RecordingCanvas::new();
+        bar.draw(&mut canvas, BAR, &tabs(), 1, &theme);
+        let active = bar.tab_rect(1).unwrap();
+        let card = Rect::new(
+            active.left,
+            active.top + TOP_GAP,
+            active.right,
+            active.bottom + RADIUS,
+        );
+        // Clipped to the tab, so only its top corners are round, and its
+        // fill covers the strip's bottom line.
+        let at = canvas
+            .ops
+            .iter()
+            .position(|op| *op == DrawOp::PushClip(active))
+            .expect("the card is clipped to its tab");
+        assert_eq!(
+            canvas.ops[at + 1],
+            DrawOp::Rounded(card, RADIUS, theme.border)
+        );
+        assert!(matches!(
+            canvas.ops[at + 2],
+            DrawOp::Rounded(inner, _, color)
+                if color == theme.grid_background && inner.bottom > BAR.bottom
+        ));
+        assert!(
+            !canvas
+                .ops
+                .iter()
+                .any(|op| matches!(op, DrawOp::Fill(_, color) if *color == theme.accent)),
+            "no accent line: the live dot is round, and the card marks the active tab"
+        );
+        assert!(canvas
+            .ops
+            .iter()
+            .any(|op| matches!(op, DrawOp::Rounded(_, radius, color) if *color == theme.accent && *radius == DOT_SIZE / 2.0)));
     }
 
     #[test]

@@ -82,8 +82,8 @@ const ROW_MENU_ID: NodeId = NodeId(35);
 const FIRST_ROW_MENU_ITEM_ID: u64 = 760;
 const FIRST_SIDEBAR_ID: u64 = 10_000;
 const HOME_ID: NodeId = NodeId(36);
-/// The buttons in [`BarButton::ALL`]'s order, which take up to 44.
-const FIRST_BAR_BUTTON_ID: u64 = 38;
+/// The buttons in [`BarButton::ALL`]'s order, which take up to 59.
+const FIRST_BAR_BUTTON_ID: u64 = 46;
 const HISTORY_LIST_ID: NodeId = NodeId(45);
 const FIRST_HISTORY_ID: u64 = 800_000;
 const HOME_LIST_ID: NodeId = NodeId(37);
@@ -920,6 +920,17 @@ pub fn build(workspace: &Workspace, scale: f32) -> TreeUpdate {
     let mut bar = Node::new(Role::MenuBar);
     bar.set_children(menu_ids);
     nodes.push((MENU_BAR_ID, bar));
+    // The top bar's search box and toggles, after its menus, where they're drawn.
+    for (button, rect) in workspace.bar_buttons() {
+        if button.in_top_bar() {
+            let (id, mut node) = bar_button_node(button, rect, false, scale);
+            if let Some(on) = workspace.toggled(button) {
+                node.set_toggled(on.into());
+            }
+            nodes.push((id, node));
+            window_children.push(id);
+        }
+    }
 
     // Tabs.
     let titles = workspace.tab_titles();
@@ -1001,7 +1012,7 @@ pub fn build(workspace: &Workspace, scale: f32) -> TreeUpdate {
         // The find buttons come after the find box, and the pause button
         // after the status bar, where they're drawn.
         for (button, rect) in workspace.bar_buttons() {
-            if button != BarButton::Pause && button.field().is_none() {
+            if button != BarButton::Pause && button.field().is_none() && !button.in_top_bar() {
                 let (id, node) = bar_button_node(button, rect, tab.is_paused(), scale);
                 nodes.push((id, node));
                 window_children.push(id);
@@ -1418,6 +1429,58 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         (dir, workspace)
+    }
+
+    #[test]
+    fn the_top_bar_buttons_follow_the_menus_and_say_whether_they_are_on() {
+        let (_dir, mut workspace) = opened();
+        let mut commands = Commands::default();
+        let id = |button: BarButton| {
+            let index = BarButton::ALL.iter().position(|each| *each == button);
+            NodeId(FIRST_BAR_BUTTON_ID + index.unwrap() as u64)
+        };
+        let update = build(&workspace, 1.0);
+        let children = node(&update, WINDOW_ID).children();
+        assert_eq!(
+            &children[..4],
+            [
+                MENU_BAR_ID,
+                id(BarButton::Search),
+                id(BarButton::Sidebar),
+                id(BarButton::Split)
+            ]
+        );
+        let search = node(&update, id(BarButton::Search));
+        assert_eq!(search.role(), Role::Button);
+        assert_eq!(search.label(), Some("Search commands and logs"));
+        assert_eq!(search.toggled(), None, "it isn't a toggle");
+        let sidebar = node(&update, id(BarButton::Sidebar));
+        assert_eq!(sidebar.label(), Some("Sidebar"));
+        assert_eq!(sidebar.toggled(), Some(accesskit::Toggled::False));
+
+        // A screen reader's click shows the sidebar, and the toggle says so.
+        act(
+            &mut workspace,
+            &ActionRequest {
+                action: Action::Click,
+                target_tree: TreeId::ROOT,
+                target_node: id(BarButton::Sidebar),
+                data: None,
+            },
+            &mut commands,
+        );
+        assert!(workspace.show_sidebar);
+        workspace.draw(
+            &mut RecordingCanvas::new(),
+            (1000.0, 600.0),
+            1.0,
+            &mut commands,
+        );
+        let update = build(&workspace, 1.0);
+        assert_eq!(
+            node(&update, id(BarButton::Sidebar)).toggled(),
+            Some(accesskit::Toggled::True)
+        );
     }
 
     #[test]

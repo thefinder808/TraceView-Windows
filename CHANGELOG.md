@@ -8,6 +8,8 @@ Each release's changes, newest first. Versions follow [Semantic Versioning](http
 
 - Two new themes, Graphite (dark) and Paper (light), the first part of a new look. Graphite is now the theme in dark mode when the theme follows Windows. To keep the old one, pick View > Theme: Dark.
 - A theme file of your own named Graphite or Paper no longer loads, as those are built-in names now. Rename it, and change `theme` in `traceview.toml` to match.
+- The top bar has a search box that opens the command palette, and buttons that show or hide the sidebar and split view. They work on the start page too, and screen readers find them after the menus.
+- The active tab is a card with rounded top corners, and the sidebar's headings are bold, with rounded highlights.
 
 ## 0.19.0
 
