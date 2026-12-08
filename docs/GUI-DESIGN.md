@@ -497,7 +497,7 @@ The RDP window was minimized for these frame times, so they leave out presenting
 
 - **Two buttons,** Open log... and Open folder..., with their shortcuts, then a list: recent folders, recent logs, and this PC's usual log folders with their key logs under each, such as `AppEnforce.log` and `CAS.log` under ConfigMgr client. Every entry opens with one click or Enter.
 - **The key logs are a fixed list per folder,** in `places.rs`, and only those that exist are listed. They're found by the same background job that finds the sidebar's Windows folders, so the page adds nothing to launch time.
-- **It's built from toolkit parts:** the sidebar's list widget, which brings keyboard, wheel and Narrator support, and two drawn buttons. The main button uses the chips' selected colors, so it follows every theme, including Windows contrast themes.
+- **It's built from toolkit parts:** the sidebar's list widget, which brings keyboard, wheel and Narrator support, and two drawn buttons. The main button uses the chips' selected colors, so it follows every theme, including Windows contrast themes. The facelift drew the page on the log's background with the title in the title font, put the list in a card in the sidebar's colors, rounded the buttons, and added Open event log..., which lists this PC's event logs as File > Open event log does. As the list widget is the sidebar's, the page took the sidebar's rounded highlights and semibold headings too.
 
 **Folders,** for logs copied from another PC:
 
