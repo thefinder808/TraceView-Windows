@@ -1842,6 +1842,7 @@ impl Workspace {
             HomeChoice::OpenLog => self.run_command(command::OPEN, commands),
             HomeChoice::OpenFolder => self.run_command(command::OPEN_FOLDER, commands),
             HomeChoice::OpenEventLog => self.run_command(command::OPEN_EVENT_LOG, commands),
+            HomeChoice::Sort(sort) => self.home.set_sort(sort),
             HomeChoice::Install => self.run_command(command::INSTALL, commands),
             HomeChoice::Open(path) => self.open_paths(vec![path]),
             HomeChoice::Folder(path) => self.open_folder(path),
@@ -5728,7 +5729,10 @@ mod tests {
         workspace.open_paths(vec![dir.path().to_path_buf()]);
         assert!(workspace.home_shown());
         settle(&mut workspace, |workspace| {
-            workspace.home.subtitle().ends_with("2 logs, 2 with errors")
+            workspace
+                .home
+                .subtitle()
+                .ends_with("2 logs: 2 with errors, 0 with warnings only, 0 clean")
         });
         assert_eq!(workspace.settings().recent_folders.len(), 1);
 

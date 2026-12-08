@@ -543,6 +543,10 @@ fn home_nodes(home: &Home, scale: f32, nodes: &mut Vec<(NodeId, Node)>) -> NodeI
         if !button.shortcut.is_empty() {
             node.set_keyboard_shortcut(button.shortcut.as_str());
         }
+        // A folder's sorts are toggles, one of them on.
+        if let Some(on) = button.pressed {
+            node.set_toggled(on.into());
+        }
         node.set_bounds(physical(button.rect, scale));
         node.add_action(Action::Click);
         nodes.push((id, node));
@@ -1442,6 +1446,30 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         (dir, workspace)
+    }
+
+    #[test]
+    fn a_folders_sorts_read_as_toggles_with_one_on() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.log"), "one line\n").unwrap();
+        let mut workspace = Workspace::new(Waker::detached(), 0, false);
+        workspace.open_paths(vec![dir.path().to_path_buf()]);
+        workspace.draw(
+            &mut RecordingCanvas::new(),
+            (1000.0, 600.0),
+            1.0,
+            &mut Commands::default(),
+        );
+        let update = build(&workspace, 1.0);
+        let newest = node(&update, NodeId(FIRST_HOME_BUTTON_ID + 2));
+        assert_eq!(newest.role(), Role::Button);
+        assert_eq!(newest.label(), Some("Newest first"));
+        assert_eq!(newest.toggled(), Some(accesskit::Toggled::True));
+        let most = node(&update, NodeId(FIRST_HOME_BUTTON_ID + 3));
+        assert_eq!(most.label(), Some("Most errors"));
+        assert_eq!(most.toggled(), Some(accesskit::Toggled::False));
+        let back = node(&update, NodeId(FIRST_HOME_BUTTON_ID));
+        assert_eq!(back.toggled(), None, "Back only acts");
     }
 
     #[test]

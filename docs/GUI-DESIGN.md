@@ -503,6 +503,9 @@ The RDP window was minimized for these frame times, so they leave out presenting
 
 - **File > Open folder... (Ctrl+Shift+O), dropping a folder,** a recent folder, or a folder on the start page lists that folder's logs on the start page, newest first.
 - **Each log is marked as the histogram is:** red for errors, yellow for warnings only, and gray for neither, with the counts beside it. A background thread opens each log in turn and counts levels from its index, so the list is usable at once and fills in. Logs over 256 MB aren't counted.
+- **The facelift made the list a table:** Errors, Warnings, Rows, Size and Last written, in columns sized to the font, under a row of headings. A count of none is a dash, and one still being counted an ellipsis. A list too narrow for the columns and 200 pixels of names goes without them, and each log's line says the same in words, which is also what a screen reader hears. Last written is this PC's time to the minute, as the histogram labels times.
+- **Newest first or Most errors** sorts the folder's logs. Most errors puts the most errors first, then the most warnings, then the newest, and logs still being counted sort as if they had none, so the order settles as counting finishes. The selection stays on the same log as rows move. The two are toggle buttons beside Back, and a screen reader hears which is on.
+- **The line under the folder's name** counts its logs with errors, with warnings only, and clean.
 - **The folder stays listed** while its logs are open, so closing the last tab goes back to it. Back, or Escape, leaves it.
 - **Opened while logs are open,** the folder shows over them, with the tabs still above it. Choosing a log, clicking a tab or Escape goes back to the logs.
 
