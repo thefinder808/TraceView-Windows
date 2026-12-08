@@ -1841,6 +1841,7 @@ impl Workspace {
         match choice {
             HomeChoice::OpenLog => self.run_command(command::OPEN, commands),
             HomeChoice::OpenFolder => self.run_command(command::OPEN_FOLDER, commands),
+            HomeChoice::OpenEventLog => self.run_command(command::OPEN_EVENT_LOG, commands),
             HomeChoice::Install => self.run_command(command::INSTALL, commands),
             HomeChoice::Open(path) => self.open_paths(vec![path]),
             HomeChoice::Folder(path) => self.open_folder(path),
@@ -4897,6 +4898,7 @@ impl Workspace {
             let shortcuts = [
                 self.keymap.label_for(command::OPEN),
                 self.keymap.label_for(command::OPEN_FOLDER),
+                self.keymap.label_for(command::OPEN_EVENT_LOG),
             ];
             self.home.rebuild(
                 &self.settings,

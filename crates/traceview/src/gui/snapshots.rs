@@ -509,7 +509,21 @@ fn the_start_page_shows_with_no_log() {
         let grid = workspace.grid_rect();
         assert_eq!(
             frame.at(grid.left + 2.0, grid.bottom - 2.0),
-            theme.sidebar_background
+            theme.grid_background,
+            "{name}: the page"
+        );
+        // The list is in a card in the sidebar's colors, with a border.
+        let card = workspace.home.card();
+        let middle = (card.top + card.bottom) / 2.0;
+        assert_eq!(
+            frame.at(card.left, middle),
+            theme.border,
+            "{name}: its border"
+        );
+        assert_eq!(
+            frame.at(card.left + 3.0, middle),
+            theme.sidebar_background,
+            "{name}: the card"
         );
         let buttons = workspace.home.buttons();
         let main = buttons[0].rect;

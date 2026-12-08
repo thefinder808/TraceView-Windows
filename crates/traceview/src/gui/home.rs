@@ -25,7 +25,10 @@ use tv_ui::{
 /// The page keeps to this width, so its lines stay easy to follow on a wide screen.
 const MAX_WIDTH: f32 = 760.0;
 const PADDING: f32 = 24.0;
-const BUTTON_HEIGHT: f32 = 28.0;
+const BUTTON_HEIGHT: f32 = 32.0;
+/// Room inside the list's card, around the list.
+const CARD_PADDING: f32 = 8.0;
+const TITLE: TextStyle = TextStyle::new(FontRole::Title, Align::Left);
 const BUTTON_PADDING: f32 = 14.0;
 const BUTTON_GAP: f32 = 8.0;
 const SHORTCUT_GAP: f32 = 10.0;
@@ -47,6 +50,8 @@ pub enum Choice {
     OpenLog,
     /// Shows the dialog for choosing a folder.
     OpenFolder,
+    /// Lists this PC's event logs to open one, as File > Open event log does.
+    OpenEventLog,
     Open(PathBuf),
     Folder(PathBuf),
     /// Leaves the folder, or the page when it's shown over open logs.
@@ -234,6 +239,8 @@ pub struct Home {
     area: Rect,
     title: Rect,
     subtitle: Rect,
+    /// The card the list is drawn in.
+    card: Rect,
     hovered_button: Option<usize>,
 }
 
@@ -326,6 +333,12 @@ impl Home {
         &self.buttons
     }
 
+    /// The card the list is in, for tests to look for.
+    #[cfg(test)]
+    pub fn card(&self) -> Rect {
+        self.card
+    }
+
     /// What choosing a list item does, for screen readers that choose it.
     pub fn target_of(&self, item: usize) -> Option<Choice> {
         let id = self.list.items.get(item)?.id()?;
@@ -333,24 +346,27 @@ impl Home {
     }
 
     /// Lists what's current. Cheap enough to run every frame. `shortcuts` are
-    /// those for opening a log and a folder, to show on the buttons, and
-    /// `offer_install` adds a button to install this copy.
+    /// those for opening a log, a folder and an event log, to show on the
+    /// buttons, and `offer_install` adds a button to install this copy.
     pub fn rebuild(
         &mut self,
         settings: &Settings,
         places: &[Place],
         theme: &Theme,
-        shortcuts: [String; 2],
+        shortcuts: [String; 3],
         offer_install: bool,
     ) {
-        let [open_log, open_folder] = shortcuts;
+        let [open_log, open_folder, open_event_log] = shortcuts;
         let first = match self.folder {
             Some(_) => ("Back", "Esc".to_string(), Choice::Back),
             None => ("Open log...", open_log, Choice::OpenLog),
         };
         let mut wanted = vec![first, ("Open folder...", open_folder, Choice::OpenFolder)];
-        if offer_install && self.folder.is_none() {
-            wanted.push(("Install TraceView...", String::new(), Choice::Install));
+        if self.folder.is_none() {
+            wanted.push(("Open event log...", open_event_log, Choice::OpenEventLog));
+            if offer_install {
+                wanted.push(("Install TraceView...", String::new(), Choice::Install));
+            }
         }
         self.buttons = wanted
             .into_iter()
@@ -435,14 +451,16 @@ impl Home {
         self.targets = targets;
     }
 
-    /// Lays out the title, buttons and list in `area`.
+    /// Lays out the title, buttons and list in `area`. The list sits in a
+    /// card, inset from its edge.
     pub fn arrange(&mut self, area: Rect, canvas: &mut dyn Canvas) {
         self.area = area;
         let width = (area.width() - 2.0 * PADDING).clamp(0.0, MAX_WIDTH);
         let left = area.left + ((area.width() - width) / 2.0).max(0.0);
         let line = canvas.line_height(FontRole::Ui) + 6.0;
         let top = area.top + PADDING;
-        self.title = Rect::new(left, top, left + width, top + line);
+        let title_line = canvas.line_height(FontRole::Title) + 6.0;
+        self.title = Rect::new(left, top, left + width, top + title_line);
         self.subtitle = Rect::new(
             left,
             self.title.bottom,
@@ -464,12 +482,20 @@ impl Home {
             );
             x = button.rect.right + BUTTON_GAP;
         }
-        let list_top = button_top + BUTTON_HEIGHT + 16.0;
+        let card_top = (button_top + BUTTON_HEIGHT + 20.0).min(area.bottom);
+        self.card = Rect::new(
+            left - LIST_INDENT - CARD_PADDING,
+            card_top,
+            left + width + CARD_PADDING,
+            (area.bottom - PADDING).max(card_top),
+        );
+        // The list's headings line up with the title, as before the card.
+        let list_top = (card_top + CARD_PADDING).min(self.card.bottom);
         self.list.arrange(Rect::new(
             left - LIST_INDENT,
-            list_top.min(area.bottom),
+            list_top,
             left + width,
-            (area.bottom - 8.0).max(list_top.min(area.bottom)),
+            (self.card.bottom - CARD_PADDING).max(list_top),
         ));
     }
 
@@ -520,11 +546,23 @@ impl Home {
         }
     }
 
+    /// Draws the page on the log's background, and the list in a card in
+    /// the sidebar's colors, so every text pair is one the themes test.
     pub fn draw(&self, canvas: &mut dyn Canvas, theme: &Theme, focused: bool) {
-        canvas.fill_rect(self.area, theme.sidebar_background);
+        canvas.fill_rect(self.area, theme.grid_background);
         let title = self.title();
-        let title = elide(canvas, &title, self.title.width(), FontRole::Ui);
-        canvas.text(&title, self.title, UI_LEFT, theme.primary_text);
+        let title = elide(canvas, &title, self.title.width(), FontRole::Title);
+        canvas.text(&title, self.title, TITLE, theme.primary_text);
+        if self.card.height() > 0.0 {
+            canvas.fill_rounded(self.card, 10.0, theme.border);
+            let inside = Rect::new(
+                self.card.left + 1.0,
+                self.card.top + 1.0,
+                self.card.right - 1.0,
+                self.card.bottom - 1.0,
+            );
+            canvas.fill_rounded(inside, 9.0, theme.sidebar_background);
+        }
         let subtitle = self.subtitle();
         let subtitle = elide(canvas, &subtitle, self.subtitle.width(), FontRole::Ui);
         canvas.text(&subtitle, self.subtitle, UI_LEFT, theme.secondary_text);
@@ -558,7 +596,7 @@ impl Home {
                 theme.chip_active_text,
             )
         } else {
-            canvas.fill_rect(rect, theme.border);
+            canvas.fill_rounded(rect, 6.0, theme.border);
             if hovered {
                 (
                     theme.hover_background,
@@ -573,17 +611,18 @@ impl Home {
                 )
             }
         };
-        let inner = if main {
-            rect
+        let (inner, radius) = if main {
+            (rect, 6.0)
         } else {
-            Rect::new(
+            let inner = Rect::new(
                 rect.left + 1.0,
                 rect.top + 1.0,
                 rect.right - 1.0,
                 rect.bottom - 1.0,
-            )
+            );
+            (inner, 5.0)
         };
-        canvas.fill_rect(inner, fill);
+        canvas.fill_rounded(inner, radius, fill);
         let label = Rect::new(
             rect.left + BUTTON_PADDING,
             rect.top,
@@ -608,8 +647,12 @@ mod tests {
 
     const AREA: Rect = Rect::new(0.0, 30.0, 1000.0, 700.0);
 
-    fn shortcuts() -> [String; 2] {
-        ["Ctrl+O".to_string(), "Ctrl+Shift+O".to_string()]
+    fn shortcuts() -> [String; 3] {
+        [
+            "Ctrl+O".to_string(),
+            "Ctrl+Shift+O".to_string(),
+            String::new(),
+        ]
     }
 
     fn laid_out(home: &mut Home, settings: &Settings, places: &[Place]) {
@@ -684,7 +727,7 @@ mod tests {
     }
 
     #[test]
-    fn the_buttons_open_a_log_or_a_folder() {
+    fn the_buttons_open_a_log_a_folder_or_an_event_log() {
         let mut home = Home::default();
         laid_out(&mut home, &Settings::default(), &[]);
         let buttons: Vec<_> = home.buttons().iter().map(|button| button.rect).collect();
@@ -696,12 +739,16 @@ mod tests {
             click(&mut home, center(buttons[1])).chosen,
             Some(Choice::OpenFolder)
         );
-        assert!(buttons[0].right < buttons[1].left);
+        assert_eq!(
+            click(&mut home, center(buttons[2])).chosen,
+            Some(Choice::OpenEventLog)
+        );
+        assert!(buttons[0].right < buttons[1].left && buttons[1].right < buttons[2].left);
         let escape = home.handle(Event::KeyDown(Key::Escape, Modifiers::default()));
         assert_eq!(escape.chosen, Some(Choice::Back));
         assert_eq!(
             home.buttons().len(),
-            2,
+            3,
             "an installed copy offers no install"
         );
     }
@@ -711,10 +758,22 @@ mod tests {
         let mut home = Home::default();
         home.rebuild(&Settings::default(), &[], &Theme::DARK, shortcuts(), true);
         home.arrange(AREA, &mut RecordingCanvas::new());
-        let (label, rect) = (home.buttons()[2].label, home.buttons()[2].rect);
+        let (label, rect) = (home.buttons()[3].label, home.buttons()[3].rect);
         assert_eq!(label, "Install TraceView...");
-        assert!(home.buttons()[1].rect.right < rect.left);
+        assert!(home.buttons()[2].rect.right < rect.left);
         assert_eq!(click(&mut home, center(rect)).chosen, Some(Choice::Install));
+    }
+
+    #[test]
+    fn a_folders_page_goes_back_and_offers_no_event_log() {
+        let mut home = Home::default();
+        let dir = tempfile::tempdir().unwrap();
+        home.show_folder(dir.path().to_path_buf(), Vec::new(), &Waker::detached());
+        laid_out(&mut home, &Settings::default(), &[]);
+        let labels: Vec<&str> = home.buttons().iter().map(|button| button.label).collect();
+        assert_eq!(labels, ["Back", "Open folder..."]);
+        // The list is drawn in its card.
+        assert!(home.card.left < home.title.left && home.card.top > home.buttons()[0].rect.bottom);
     }
 
     #[test]
