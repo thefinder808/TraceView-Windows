@@ -10,6 +10,9 @@ Each release's changes, newest first. Versions follow [Semantic Versioning](http
 - A theme file of your own named Graphite or Paper no longer loads, as those are built-in names now. Rename it, and change `theme` in `traceview.toml` to match.
 - The top bar has a search box that opens the command palette, and buttons that show or hide the sidebar and split view. They work on the start page too, and screen readers find them after the menus.
 - The active tab is a card with rounded top corners, and the sidebar's headings are bold, with rounded highlights.
+- The severity chips share the filter and find boxes' row, so more rows show. A pane too narrow for that, such as one side of a split view, keeps them on a row of their own.
+- The histogram outlines the part of the log that's on screen.
+- The status bar puts facts about the log, its encoding, size, format and opening time, at its right end.
 
 ## 0.19.0
 

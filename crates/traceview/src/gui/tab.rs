@@ -1111,6 +1111,26 @@ impl Tab {
         })
     }
 
+    /// The first and last histogram bucket the rows on screen fall in, for
+    /// the histogram to outline. Rows out of time order still give the span
+    /// between them.
+    pub fn buckets_on_screen(&self) -> Option<(usize, usize)> {
+        let histogram = self.overview.counts.histogram.as_ref()?;
+        let rows = self.view.visible_rows();
+        if rows.is_empty() {
+            return None;
+        }
+        let bucket = |row: usize| {
+            self.time_at(row)
+                .and_then(|seconds| histogram.bucket_of(seconds))
+        };
+        match (bucket(rows.start), bucket(rows.end - 1)) {
+            (Some(first), Some(last)) => Some((first.min(last), first.max(last))),
+            (Some(only), None) | (None, Some(only)) => Some((only, only)),
+            (None, None) => None,
+        }
+    }
+
     /// Scrolls so the first row at or after a time is at the top.
     pub fn scroll_to_time(&mut self, seconds: u32) {
         let position = search::view_position(self.filter_rows(), self.position_at(seconds));
@@ -1328,26 +1348,37 @@ impl Tab {
         }
     }
 
-    /// Status text for this tab.
+    /// Status text for this tab, as one line: what a screen reader hears, and
+    /// what the grid shows while the log opens.
     pub fn status(&self) -> String {
+        let (message, facts) = self.status_sides();
+        join_status(message, &facts)
+    }
+
+    /// The status bar's two sides: on the left what's happening, such as the
+    /// rows shown, the selection and following, and on the right facts about
+    /// the file: its encoding, size, format and how it was opened.
+    pub fn status_sides(&self) -> (String, String) {
         let document = match &self.content {
             Content::Opening(opening) if opening.size == 0 => {
                 let events = opening.bytes_done.load(Ordering::Relaxed) as usize;
-                return format!("Reading {}: {} events", self.title(), with_commas(events));
+                let reading = format!("Reading {}: {} events", self.title(), with_commas(events));
+                return (reading, String::new());
             }
             Content::Opening(opening) => {
                 let done = opening.bytes_done.load(Ordering::Relaxed).min(opening.size);
-                return format!(
+                let indexing = format!(
                     "Indexing {}: {}%",
                     self.title(),
                     done * 100 / opening.size.max(1)
                 );
+                return (indexing, String::new());
             }
-            Content::Failed(message) => return message.clone(),
+            Content::Failed(message) => return (message.clone(), String::new()),
             Content::Ready(document) => document,
         };
         let Some(rows) = self.rows() else {
-            return String::new();
+            return (String::new(), String::new());
         };
         let total = match &document.order {
             Some(order) => order.len(),
@@ -1382,16 +1413,17 @@ impl Tab {
                 ));
             }
         }
+        let mut facts = Vec::new();
         if document.is_merged() {
             let size: u64 = rows.logs.iter().map(|log| log.indexed_len()).sum();
-            parts.push(format!("{} logs merged", document.sources.len()));
-            parts.push(super::app::readable_size(size));
+            facts.push(format!("{} logs merged", document.sources.len()));
+            facts.push(super::app::readable_size(size));
         } else {
             let (log, stats) = (&rows.logs[0], &document.sources[0].stats);
-            parts.push(super::app::encoding_name(log.encoding()).to_string());
-            parts.push(super::app::readable_size(log.indexed_len()));
-            parts.push(log.format_name().to_string());
-            parts.push(format!(
+            facts.push(super::app::encoding_name(log.encoding()).to_string());
+            facts.push(super::app::readable_size(log.indexed_len()));
+            facts.push(log.format_name().to_string());
+            facts.push(format!(
                 "Opened in {:.2} s{}",
                 stats.seconds,
                 match stats.cache {
@@ -1419,8 +1451,20 @@ impl Tab {
         if let Some(message) = &self.message {
             parts.push(message.clone());
         }
-        parts.join("   |   ")
+        (parts.join(STATUS_SEPARATOR), facts.join(STATUS_SEPARATOR))
     }
+}
+
+/// What parts of the status bar are separated by.
+pub const STATUS_SEPARATOR: &str = "   |   ";
+
+/// The status bar's two sides as one line, the facts after the message.
+pub fn join_status(mut message: String, facts: &str) -> String {
+    if !message.is_empty() && !facts.is_empty() {
+        message.push_str(STATUS_SEPARATOR);
+    }
+    message.push_str(facts);
+    message
 }
 
 /// Groups digits: 26904325 becomes 26,904,325.

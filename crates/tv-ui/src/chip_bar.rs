@@ -112,6 +112,22 @@ fn outline(canvas: &mut dyn Canvas, rect: Rect, color: Color) {
     );
 }
 
+/// A chip's width: its label and count, and padding either side.
+fn chip_width(chip: &Chip, canvas: &mut dyn Canvas) -> f32 {
+    let label = canvas.text_width(&chip.label, FontRole::Ui);
+    let count = chip.count.map_or(0.0, |count| {
+        COUNT_GAP + canvas.text_width(&compact_count(count), FontRole::Ui)
+    });
+    PADDING * 2.0 + label + count
+}
+
+/// How wide a bar must be for `chips`, from its left edge to the last chip's
+/// right, so the app can fit them beside something else.
+pub fn width(chips: &[Chip], canvas: &mut dyn Canvas) -> f32 {
+    let chips_width: f32 = chips.iter().map(|chip| chip_width(chip, canvas)).sum();
+    MARGIN + chips_width + SPACING * chips.len().saturating_sub(1) as f32
+}
+
 impl ChipBar {
     /// Sizes each chip to its label and count, left to right.
     pub fn arrange(&mut self, bar: Rect, chips: &[Chip], canvas: &mut dyn Canvas) {
@@ -120,11 +136,7 @@ impl ChipBar {
         let (top, bottom) = (middle - CHIP_HEIGHT / 2.0, middle + CHIP_HEIGHT / 2.0);
         let mut left = bar.left + MARGIN;
         for chip in chips {
-            let label = canvas.text_width(&chip.label, FontRole::Ui);
-            let count = chip.count.map_or(0.0, |count| {
-                COUNT_GAP + canvas.text_width(&compact_count(count), FontRole::Ui)
-            });
-            let width = PADDING * 2.0 + label + count;
+            let width = chip_width(chip, canvas);
             self.chip_rects
                 .push(Rect::new(left, top, left + width, bottom));
             left += width + SPACING;
@@ -198,8 +210,10 @@ impl ChipBar {
         }
     }
 
-    /// Draws the bar. Active chips use the chip-active colors, and inactive ones
-    /// their own text color on the chip background.
+    /// Draws the chips. Active chips use the chip-active colors, and inactive
+    /// ones their own text color on the chip background. The bar itself has
+    /// no fill, so it matches whatever it's on, such as the filter box's row
+    /// when it shares it.
     pub fn draw(
         &self,
         canvas: &mut dyn Canvas,
@@ -208,7 +222,6 @@ impl ChipBar {
         theme: &Theme,
         focused: bool,
     ) {
-        canvas.fill_rect(bar, theme.panel_background);
         canvas.push_clip(bar);
         for (index, (chip, rect)) in chips.iter().zip(&self.chip_rects).enumerate() {
             let text_color = if chip.active {
