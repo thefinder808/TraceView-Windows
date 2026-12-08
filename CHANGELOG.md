@@ -2,7 +2,9 @@
 
 Each release's changes, newest first. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.20.0
+
+A new look. Two themes, Graphite and Paper, with Graphite the default in dark mode; a top bar with a search box and buttons for the sidebar and split view; and a log pane that fits more rows, with errors and warnings tagged. The details pane has buttons for its row and a card for error codes, and a folder's logs show as a table you can sort by most errors. Still a beta, tested on Windows 11.
 
 **Viewer**
 
@@ -19,6 +21,10 @@ Each release's changes, newest first. Versions follow [Semantic Versioning](http
 - A folder's logs show as a table of errors, warnings, rows, size and when each was last written, and can be sorted with the most errors first. The line under the folder's name counts its logs with errors, with warnings only, and clean.
 - The command palette has rounded corners, and when it's opened for something else, such as Hide rows starting with or Open event log, a tag at its top says what it's for.
 - Theme files can set the tags' colors, `error_label` and `warning_label`. A file that doesn't set them gets its base theme's. The Light theme's warning text is a little darker, so its tag is as readable as its row.
+
+**Security**
+
+- serde_json is updated to 1.0.157 for three advisories, RUSTSEC-2026-0649, -0650 and -0659. TraceView only writes JSON and never reads it, so none of them could be reached.
 
 ## 0.19.0
 
