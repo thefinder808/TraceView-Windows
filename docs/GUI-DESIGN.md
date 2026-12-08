@@ -30,18 +30,17 @@ These become automated checks, like the engine's limits.
 +----------+---------------------------------------------------------+
 | OPEN     | PolicyAgent.log * | ccmexec.log *  | +                  |  tabs, with a live dot
 |  Policy..|---------------------------------------------------------|
-|  ccmexec | [All 1.8k] [Crit 0] [Err 186] [Warn 267] [Info 621]     |  severity chips
-|          | ...........#####.##............................|        |  event histogram
-| NEARBY   | [Filter...........] [.*] [Aa]   Err Warn Info   Saved v |  filter bar
-|  (folder)|---------------------------------------------------------|
-|          | Row    Time          Level  Component    Message         |
+|  ccmexec | [Filter........] [Find......] ^ v  [All 1.8k] [Err 186] |  filter and find, with the chips
+|          | ....[#]......#####.##...................................|  histogram, the rows on screen outlined
+| NEARBY   |---------------------------------------------------------|
+|  (folder)| Row    Time          Level  Component    Message        |
 | WINDOWS  | 1697   14:40:32.627  INFO   PolicyAgent  Connected ...   |
 |  CCM     | 1698   14:40:34.432  ERR    PolicyAgent  Download fail.. |  log grid
 |  Intune  | 1699   14:40:35.697  WARN   CcmExec      Retrying ...    |
 |  CBS     |                                                         |
 |  Panther |                                         [Jump to bottom]|
 |          |---------------------------------------------------------|
-| RECENT   | 1,769 rows | 186 shown | UTF-8 | 164 KB | SCCM | Live    |  status bar
+| RECENT   | 1,769 rows | 186 shown   UTF-8 | 164 KB | SCCM | 0.1 s  |  status bar: messages, then facts
 +----------+---------------------------------------------------------+
 ```
 
@@ -253,8 +252,8 @@ The RDP window was minimized for these frame times, so they leave out presenting
 
 **What it adds:**
 
-- **Severity chips** above the grid count each level in the whole log. Clicking one filters to that level, alone or with the filter box. Clicking it again, or All, shows every level.
-- **Event histogram** (View > Histogram): 60 buckets with errors stacked on top and warnings below.
+- **Severity chips** count each level in the whole log. They sit at the end of the filter and find boxes' row, or on a row of their own below it in a pane too narrow to share, such as one side of a split view. Clicking one filters to that level, alone or with the filter box. Clicking it again, or All, shows every level.
+- **Event histogram** (View > Histogram): 60 buckets with errors stacked on top and warnings below. An outline in the accent color marks the buckets the rows on screen fall in, drawn over the bars so none loses contrast.
   - Earlier spikes leave a shadow as a live log's range stretches.
   - Clicking a bucket selects its worst row.
 - **Sidebar** (Ctrl+B, or its toggle in the top bar): open tabs, bookmarks across open logs, logs in the same folder, the usual Windows log folders that exist here, and recent logs.
@@ -398,7 +397,7 @@ The RDP window was minimized for these frame times, so they leave out presenting
 
 **Differences from this design:**
 
-- **The status bar always shows.** It carries row counts, Live or Paused, export progress and every message, and it's one 22-pixel bar.
+- **The status bar always shows.** It carries row counts, Live or Paused, export progress and every message, and it's one 22-pixel bar. Those are on the left. Facts about the log, its encoding, size, format and how long it took to open, are on the right, and give way when both don't fit, as the left has the notices. A screen reader hears both, as one line.
 - **Split view isn't part of a layout,** since it needs two open logs.
 - **Saved layouts have no shortcuts of their own.** Ctrl+K and a few letters of the name reach one, as with filter presets.
 

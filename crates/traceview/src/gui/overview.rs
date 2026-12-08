@@ -270,13 +270,15 @@ fn time_label(seconds: u32, short: bool) -> String {
 }
 
 /// Draws the bars, stacked with errors on top and warnings below, and behind
-/// them the shadows of earlier spikes. The start and end times go underneath.
+/// them the shadows of earlier spikes. `on_screen` is the first and last
+/// bucket the rows on screen fall in, which are outlined. The start and end
+/// times go underneath.
 pub fn draw_histogram(
     canvas: &mut dyn Canvas,
     area: Rect,
     histogram: &Histogram,
     shadows: &[u64],
-    hovered: Option<usize>,
+    (hovered, on_screen): (Option<usize>, Option<(usize, usize)>),
     theme: &Theme,
 ) {
     let bars = bars_rect(area);
@@ -335,6 +337,23 @@ pub fn draw_histogram(
         Rect::new(bars.right - 1.5, bars.top, bars.right, bars.bottom),
         theme.accent,
     );
+    // An outline, not a fill, so every bar keeps its contrast. The bars stop
+    // short of the top, so it never crosses one there.
+    if let Some((first, last)) = on_screen {
+        let left = (bars.left + first as f32 * width).floor();
+        let right = (bars.left + (last + 1) as f32 * width)
+            .ceil()
+            .min(bars.right);
+        let (top, bottom) = (bars.top, bars.bottom);
+        for line in [
+            Rect::new(left, top, right, top + 1.0),
+            Rect::new(left, bottom - 1.0, right, bottom),
+            Rect::new(left, top, left + 1.0, bottom),
+            Rect::new(right - 1.0, top, right, bottom),
+        ] {
+            canvas.fill_rect(line, theme.accent);
+        }
+    }
 
     let range = histogram.range;
     let short = range.last - range.first <= 86_400;
@@ -497,11 +516,73 @@ mod tests {
             area,
             &histogram,
             &[0; 60],
-            Some(10),
+            (Some(10), None),
             &Theme::CLASSIC,
         );
         assert_eq!(canvas.texts().len(), 2);
         assert!(canvas.texts()[0].contains(':'));
         assert!(canvas.clips_balance());
+    }
+
+    #[test]
+    fn the_buckets_on_screen_are_outlined_after_the_bars() {
+        use tv_ui::recording::DrawOp;
+        let mut buckets = vec![LevelCounts::default(); 60];
+        for bucket in &mut buckets {
+            bucket.add(Level::Info);
+        }
+        let histogram = Histogram {
+            range: TimeRange {
+                first: 1000,
+                last: 4600,
+            },
+            buckets,
+        };
+        let theme = Theme::CLASSIC;
+        let area = Rect::new(0.0, 0.0, 600.0, BAR_HEIGHT + LABEL_HEIGHT);
+        let accent_lines = |on_screen| {
+            let mut canvas = RecordingCanvas::new();
+            draw_histogram(
+                &mut canvas,
+                area,
+                &histogram,
+                &[0; 60],
+                (None, on_screen),
+                &theme,
+            );
+            let last_bar = canvas
+                .ops
+                .iter()
+                .rposition(
+                    |op| matches!(op, DrawOp::Fill(_, color) if *color == theme.histogram_info),
+                )
+                .unwrap();
+            let lines: Vec<(usize, Rect)> = canvas
+                .ops
+                .iter()
+                .enumerate()
+                .filter_map(|(at, op)| match op {
+                    DrawOp::Fill(rect, color) if *color == theme.accent => Some((at, *rect)),
+                    _ => None,
+                })
+                .collect();
+            (last_bar, lines)
+        };
+        // Only the trailing edge without rows on screen.
+        let (_, lines) = accent_lines(None);
+        assert_eq!(lines.len(), 1);
+        // Buckets 20 to 29 are each 10 wide, so the outline runs 200 to 300,
+        // drawn over the bars.
+        let (last_bar, lines) = accent_lines(Some((20, 29)));
+        let outline: Vec<Rect> = lines[1..].iter().map(|(_, rect)| *rect).collect();
+        assert!(lines[1..].iter().all(|(at, _)| *at > last_bar));
+        assert_eq!(outline[0], Rect::new(200.0, 0.0, 300.0, 1.0), "its top");
+        assert_eq!(
+            outline[1],
+            Rect::new(200.0, BAR_HEIGHT - 1.0, 300.0, BAR_HEIGHT),
+            "its bottom"
+        );
+        assert_eq!(outline[2].left, 200.0);
+        assert_eq!(outline[3].right, 300.0);
     }
 }

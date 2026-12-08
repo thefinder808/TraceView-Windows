@@ -23,7 +23,7 @@ use super::rules_panel::{Part, RulesPanel};
 use super::settings::{self, LayoutSetting, Preset, SearchHistory, Settings, Store};
 use super::shortcut_panel::{Choice, ShortcutPanel};
 use super::sidebar::{self, Sidebar, Target};
-use super::tab::{file_name, with_commas, Tab};
+use super::tab::{self, file_name, with_commas, Tab};
 use super::themes::{self, FileTheme};
 use super::themes_panel::{Part as ThemesPart, ThemesPanel, ThemesResponse};
 use crate::setup::{self, Purpose};
@@ -48,7 +48,12 @@ use tv_ui::{
     Align, Canvas, Event, FontRole, Key, Modifiers, MouseButton, Point, Rect, TextStyle, Theme,
 };
 
-const TOOLBAR_HEIGHT: f32 = 34.0;
+/// The filter and find boxes' row, which the chips share when there's room.
+const TOOLBAR_HEIGHT: f32 = 40.0;
+/// The least room the boxes keep when the chips share their row.
+const MIN_BOXES_WIDTH: f32 = 560.0;
+/// The least space between the status bar's two sides.
+const STATUS_GAP: f32 = 24.0;
 const FIELD_HEIGHT: f32 = 24.0;
 const MARGIN: f32 = 8.0;
 /// The space between the find box and its buttons.
@@ -653,11 +658,14 @@ fn with_box_buttons(mut pane: PaneLayout, tab: Option<&Tab>) -> PaneLayout {
 }
 
 /// Lays out a pane: the filter and find boxes, the chips and histogram, and
-/// the grid in what's left.
+/// the grid in what's left. `chips` is how wide the chips are, while they
+/// show. They go at the right end of the boxes' row where that leaves the
+/// boxes [`MIN_BOXES_WIDTH`], and otherwise on a row of their own below, as
+/// in one side of a split view.
 fn pane_layout(
     mut area: Rect,
     ready: bool,
-    chips: bool,
+    chips: Option<f32>,
     histogram: bool,
     scale: f32,
 ) -> PaneLayout {
@@ -666,7 +674,18 @@ fn pane_layout(
         ..PaneLayout::default()
     };
     if ready {
-        let toolbar = area.take_top(snap(TOOLBAR_HEIGHT, scale));
+        let full_row = area.take_top(snap(TOOLBAR_HEIGHT, scale));
+        let beside = chips.filter(|chips| full_row.width() - chips >= MIN_BOXES_WIDTH);
+        // What the boxes, the find buttons and the match count share.
+        let toolbar = match beside {
+            Some(chips) => Rect::new(
+                full_row.left,
+                full_row.top,
+                full_row.right - MARGIN - chips,
+                full_row.bottom,
+            ),
+            None => full_row,
+        };
         let field_top = toolbar.top + (toolbar.height() - FIELD_HEIGHT) / 2.0;
         let width = toolbar.width();
         let filter_right =
@@ -707,9 +726,16 @@ fn pane_layout(
             toolbar.right - MARGIN,
             toolbar.bottom,
         );
-        if chips {
-            pane.chips = area.take_top(snap(chip_bar::BAR_HEIGHT, scale));
-        }
+        pane.chips = match (beside, chips) {
+            (Some(_), _) => Rect::new(
+                toolbar.right,
+                full_row.top,
+                full_row.right - MARGIN,
+                full_row.bottom,
+            ),
+            (None, Some(_)) => area.take_top(snap(chip_bar::BAR_HEIGHT, scale)),
+            (None, None) => Rect::default(),
+        };
         if histogram {
             pane.histogram =
                 area.take_top(snap(overview::BAR_HEIGHT + overview::LABEL_HEIGHT, scale));
@@ -796,7 +822,7 @@ fn draw_pane(
             pane.histogram,
             histogram,
             &tab.overview.shadows,
-            hover,
+            (hover, tab.buckets_on_screen()),
             theme,
         );
     }
@@ -1473,22 +1499,30 @@ impl Workspace {
         )
     }
 
+    /// The status bar's text as one line, which is what a screen reader hears.
     pub fn status(&self) -> String {
-        let mut status = self.active_tab().map(Tab::status).unwrap_or_default();
+        let (message, facts) = self.status_sides();
+        tab::join_status(message, &facts)
+    }
+
+    /// The status bar's two sides: on the left the active tab's state, an
+    /// export's progress and any notice, and on the right facts about the log.
+    pub fn status_sides(&self) -> (String, String) {
+        let (mut status, facts) = self.active_tab().map(Tab::status_sides).unwrap_or_default();
         if let Some(exporting) = &self.exporting {
             let percent = exporting.done.load(Ordering::Relaxed) * 100 / exporting.total.max(1);
             if !status.is_empty() {
-                status.push_str("   |   ");
+                status.push_str(tab::STATUS_SEPARATOR);
             }
             status.push_str(&format!("Exporting {percent}%"));
         }
         if let Some(notice) = &self.notice {
             if !status.is_empty() {
-                status.push_str("   |   ");
+                status.push_str(tab::STATUS_SEPARATOR);
             }
             status.push_str(notice);
         }
-        status
+        (status, facts)
     }
 
     pub fn menu(&self) -> &MenuBar {
@@ -4664,11 +4698,25 @@ impl Workspace {
             }
             _ => (area, None),
         };
+        // The chips are listed before the panes are laid out, as how wide
+        // they are decides whether they share the boxes' row.
+        let chips_of = |tab: Option<&Tab>| match tab {
+            Some(tab) if self.show_chips => {
+                overview::chips(&tab.overview.counts.levels, tab.chip, theme)
+            }
+            _ => (Vec::new(), Vec::new()),
+        };
+        let (mut chip_list, mut filters) = chips_of(self.active_tab());
+        let mut other_chips = chips_of(other_tab).0;
+        let mut chips_width =
+            |chips: &[Chip]| (!chips.is_empty()).then(|| chip_bar::width(chips, &mut *canvas));
+        let (focused_chips, other_chips_width) =
+            (chips_width(&chip_list), chips_width(&other_chips));
         let focused = with_box_buttons(
             pane_layout(
                 focused_area,
                 ready(self.active_tab()),
-                self.show_chips,
+                focused_chips,
                 with_histogram(self.active_tab()),
                 scale,
             ),
@@ -4676,28 +4724,22 @@ impl Workspace {
         );
         let other = other_area.map(|area| {
             with_box_buttons(
-                pane_layout(area, other_ready, self.show_chips, other_histogram, scale),
+                pane_layout(area, other_ready, other_chips_width, other_histogram, scale),
                 other_tab,
             )
         });
 
         // Chips exist only while they show, so hidden ones can't be clicked
         // or heard by a screen reader.
-        let (chip_list, filters) = match self.active_tab() {
-            Some(tab) if focused.chips.height() > 0.0 => {
-                overview::chips(&tab.overview.counts.levels, tab.chip, theme)
-            }
-            _ => (Vec::new(), Vec::new()),
-        };
+        if focused.chips.height() <= 0.0 {
+            (chip_list, filters) = (Vec::new(), Vec::new());
+        }
         self.chip_bar.arrange(focused.chips, &chip_list, canvas);
         self.chips = chip_list;
         self.chip_filters = filters;
-        let other_chips = match (other, other_tab) {
-            (Some(pane), Some(tab)) if pane.chips.height() > 0.0 => {
-                overview::chips(&tab.overview.counts.levels, tab.chip, theme).0
-            }
-            _ => Vec::new(),
-        };
+        if other.is_none_or(|pane| pane.chips.height() <= 0.0) {
+            other_chips = Vec::new();
+        }
         self.other_chip_bar.arrange(
             other.map_or_else(Rect::default, |pane| pane.chips),
             &other_chips,
@@ -4966,7 +5008,7 @@ impl Workspace {
             );
         }
 
-        let status = self.status();
+        let (message, facts) = self.status_sides();
         canvas.fill_rect(layout.status, theme.status_background);
         canvas.fill_rect(
             Rect::new(
@@ -4990,14 +5032,31 @@ impl Workspace {
         } else {
             layout.status.right
         };
+        let text = Rect::new(
+            layout.status.left + MARGIN,
+            layout.status.top,
+            status_right - MARGIN,
+            layout.status.bottom,
+        );
+        // The facts about the log go at the right end while both sides fit.
+        // When they don't, the facts give way, as the left has the notices.
+        let facts_width = canvas.text_width(&facts, FontRole::Ui);
+        let message_width = canvas.text_width(&message, FontRole::Ui);
+        let message_right =
+            if !facts.is_empty() && message_width + STATUS_GAP + facts_width <= text.width() {
+                canvas.text(
+                    &facts,
+                    text,
+                    TextStyle::new(FontRole::Ui, Align::Right),
+                    theme.secondary_text,
+                );
+                text.right - facts_width - STATUS_GAP
+            } else {
+                text.right
+            };
         canvas.text(
-            &status,
-            Rect::new(
-                layout.status.left + MARGIN,
-                layout.status.top,
-                status_right - MARGIN,
-                layout.status.bottom,
-            ),
+            &message,
+            Rect::new(text.left, text.top, message_right, text.bottom),
             UI_LEFT,
             theme.secondary_text,
         );
@@ -6305,6 +6364,78 @@ mod tests {
     }
 
     #[test]
+    fn chips_share_the_boxes_row_where_there_is_room() {
+        let area = |width: f32| Rect::new(0.0, 0.0, width, 600.0);
+        let wide = pane_layout(area(1200.0), true, Some(300.0), true, 1.0);
+        assert_eq!(
+            wide.chips,
+            Rect::new(
+                1200.0 - MARGIN - 300.0,
+                0.0,
+                1200.0 - MARGIN,
+                TOOLBAR_HEIGHT
+            )
+        );
+        assert!(
+            wide.find_count.right <= wide.chips.left,
+            "the match count stops before the chips"
+        );
+        assert_eq!(wide.histogram.top, TOOLBAR_HEIGHT);
+        // Shorter than the boxes' 34 and the chips' 30 were.
+        assert_eq!(
+            wide.grid.top,
+            40.0 + overview::BAR_HEIGHT + overview::LABEL_HEIGHT
+        );
+
+        // One side of a split view is too narrow, so the chips get a row.
+        let narrow = pane_layout(area(700.0), true, Some(300.0), true, 1.0);
+        assert_eq!(narrow.chips.top, TOOLBAR_HEIGHT);
+        assert_eq!(narrow.chips.height(), chip_bar::BAR_HEIGHT);
+        assert_eq!(narrow.chips.width(), 700.0);
+        assert_eq!(narrow.histogram.top, narrow.chips.bottom);
+
+        // Hidden chips take no room.
+        let hidden = pane_layout(area(1200.0), true, None, true, 1.0);
+        assert_eq!(hidden.chips, Rect::default());
+        assert_eq!(hidden.histogram.top, TOOLBAR_HEIGHT);
+    }
+
+    #[test]
+    fn the_status_bar_puts_the_logs_facts_on_the_right_until_they_dont_fit() {
+        use tv_ui::recording::DrawOp;
+        let (_dir, mut workspace) = opened(10);
+        let (message, facts) = workspace.status_sides();
+        assert!(message.starts_with("10 rows"), "{message}");
+        assert!(facts.contains("Opened in"), "{facts}");
+        assert!(!message.contains("Opened in"));
+        assert_eq!(
+            workspace.status(),
+            format!("{message}{}{facts}", tab::STATUS_SEPARATOR),
+            "a screen reader hears both"
+        );
+        let drawn = |workspace: &mut Workspace, width: f32| {
+            let mut canvas = RecordingCanvas::new();
+            workspace.draw(&mut canvas, (width, 600.0), 1.0, &mut Commands::default());
+            canvas.ops
+        };
+        let right = TextStyle::new(FontRole::Ui, Align::Right);
+        let wide = drawn(&mut workspace, 1400.0);
+        assert!(wide.iter().any(
+            |op| matches!(op, DrawOp::Text(text, _, style, _) if *text == facts && *style == right)
+        ));
+        let narrow = drawn(&mut workspace, 500.0);
+        assert!(
+            !narrow
+                .iter()
+                .any(|op| matches!(op, DrawOp::Text(text, ..) if *text == facts)),
+            "the facts give way"
+        );
+        assert!(narrow
+            .iter()
+            .any(|op| matches!(op, DrawOp::Text(text, ..) if *text == message)));
+    }
+
+    #[test]
     fn the_search_box_is_centered_and_gives_way_to_the_menus_and_toggles() {
         let wide = Rect::new(0.0, 0.0, 1600.0, 32.0);
         let (search, sidebar, split) = top_bar_buttons(wide, 220.0, true);
@@ -6939,13 +7070,14 @@ mod tests {
         assert!(workspace.history.is_none());
         assert_eq!(workspace.focus, Focus::Filter);
 
-        // A click elsewhere closes it, and goes on to what was clicked.
+        // A click elsewhere closes it, and goes on to what was clicked. The
+        // list hangs under the filter box, so this is in the grid's right half.
         send(&mut workspace, Event::KeyDown(Key::Down, NONE));
         let grid = workspace.grid_rect();
         send(
             &mut workspace,
             Event::MouseDown(
-                Point::new(grid.left + 50.0, grid.top + 40.0),
+                Point::new(grid.right - 60.0, grid.top + 40.0),
                 MouseButton::Left,
                 NONE,
             ),
