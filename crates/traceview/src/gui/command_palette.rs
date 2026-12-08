@@ -117,6 +117,10 @@ impl CommandPalette {
             query: String::new(),
             kinds: None,
         };
+        // Every palette but the everyday one says what it's for, in a tag.
+        if mode != Mode::Everything {
+            palette.palette.set_title(Some(palette.title()));
+        }
         palette.palette.set_query(query);
         palette.refresh();
         palette
@@ -395,6 +399,21 @@ mod tests {
                 Action::Tab(0),
             ),
         ]
+    }
+
+    #[test]
+    fn every_palette_but_the_everyday_one_names_itself() {
+        let everyday = CommandPalette::open(Mode::Everything, everything(), 100, "");
+        assert_eq!(everyday.palette.title(), None);
+        for mode in [
+            Mode::HideStarting,
+            Mode::EventLogs,
+            Mode::Hidden,
+            Mode::SavePreset,
+        ] {
+            let palette = CommandPalette::open(mode, Vec::new(), 100, "");
+            assert_eq!(palette.palette.title(), Some(palette.title()), "{mode:?}");
+        }
     }
 
     #[test]

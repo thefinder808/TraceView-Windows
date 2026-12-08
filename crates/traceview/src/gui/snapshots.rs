@@ -1158,6 +1158,41 @@ fn the_command_palette_draws_over_everything() {
 }
 
 #[test]
+fn hide_rows_starting_with_names_itself_in_a_tag() {
+    for theme in [&Theme::GRAPHITE, &Theme::PAPER] {
+        let (_dir, mut workspace) = opened(ThemeChoice::Fixed(theme));
+        render(&mut workspace, "hide-starting", 96.0, |workspace| {
+            workspace.tabs[0].document().is_some()
+        });
+        workspace.tabs[0].select_file_row(4);
+        render(&mut workspace, "hide-starting", 96.0, |workspace| {
+            workspace.tabs[0].details.shown().is_some()
+        });
+        workspace.run_command(
+            command::HIDE_STARTING,
+            &mut tv_platform::Commands::default(),
+        );
+        let name = format!("hide-starting-{}", theme.name.to_lowercase());
+        let frame = render(&mut workspace, &name, 96.0, |workspace| {
+            workspace.palette.is_some()
+        });
+        let palette = &workspace.palette.as_ref().expect("it asks").palette;
+        assert_eq!(palette.title(), Some("Hide rows starting with"));
+        // The tag sits in the row above the field, in the active chip's colors.
+        let field = palette.field_rect();
+        assert_eq!(
+            frame.at(
+                field.left + 2.0,
+                field.top - tv_ui::palette::TITLE_HEIGHT / 2.0
+            ),
+            theme.chip_active_background,
+            "{}: the tag",
+            theme.name
+        );
+    }
+}
+
+#[test]
 fn split_view_draws_two_logs_and_marks_the_focused_one() {
     let dir = tempfile::tempdir().unwrap();
     let first = sample_log(&dir);

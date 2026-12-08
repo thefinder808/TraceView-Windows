@@ -257,7 +257,7 @@ The RDP window was minimized for these frame times, so they leave out presenting
   - Earlier spikes leave a shadow as a live log's range stretches.
   - Clicking a bucket selects its worst row.
 - **Sidebar** (Ctrl+B, or its toggle in the top bar): open tabs, bookmarks across open logs, logs in the same folder, the usual Windows log folders that exist here, and recent logs.
-- **Command palette** (Ctrl+K): every menu command with its shortcut, plus open tabs, recent logs and filter presets.
+- **Command palette** (Ctrl+K): every menu command with its shortcut, plus open tabs, recent logs and filter presets. The palette opened for anything else, such as Hide rows starting with, an event log or a font, names what it's for in a tag above its box, in the active chip's colors, so it's clear which list is open.
   - Typing `:` and a number goes to that row, which is what Ctrl+G opens it for.
 - **Bookmarks:** Ctrl+D toggles one, and F2 and Shift+F2 step through them. They're saved per file and listed in the sidebar. Right-clicking a row offers it too (see below).
 - **Filter presets:** View > Save filter as preset stores the filter text and the active chip under a name. They're applied or deleted from the palette.
@@ -609,7 +609,7 @@ A new look, planned in mockups and built in steps:
 3. **The top bar, tabs and sidebar:** a search button for the command palette, and buttons that show or hide the sidebar and split view.
 4. **The log's pane:** severity chips beside the filter and find boxes, the histogram, level labels and the status bar.
 5. **The details pane:** its fields on one line, buttons for its row, and a card for error codes.
-6. **The start page, a folder's logs, and Hide rows starting with...**
+6. **The start page, a folder's logs, and Hide rows starting with...**, built in three parts: the start page, the folder's table and sorts, and a tag naming each palette but the everyday one, with every palette's corners and highlight rounded. Not built: filtering a folder's logs by name, and saying before hiding how many of the rows are warnings or errors, which needs levels counted for each kind of row.
 
 The bars above and below the log stay no taller than before, so as many rows show. Classic stays the theme for light mode, and the window frame stays Windows' own.
 
