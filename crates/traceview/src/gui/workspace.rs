@@ -244,8 +244,9 @@ fn free_theme_name(base: &str, taken: &[String]) -> String {
 
 /// The buttons beside the find box, the one at the end of the status bar,
 /// in the filter and find boxes the ▾ that opens their history and the ×
-/// while they have text, and in the top bar the search box and the sidebar
-/// and split view toggles.
+/// while they have text, in the top bar the search box and the sidebar and
+/// split view toggles, and in the details pane what the row's menu offers
+/// most.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BarButton {
     FindPrevious,
@@ -258,10 +259,13 @@ pub enum BarButton {
     Search,
     Sidebar,
     Split,
+    CopyMessage,
+    Bookmark,
+    HideRows,
 }
 
 impl BarButton {
-    pub const ALL: [BarButton; 10] = [
+    pub const ALL: [BarButton; 13] = [
         BarButton::FindPrevious,
         BarButton::FindNext,
         BarButton::Pause,
@@ -272,6 +276,9 @@ impl BarButton {
         BarButton::Search,
         BarButton::Sidebar,
         BarButton::Split,
+        BarButton::CopyMessage,
+        BarButton::Bookmark,
+        BarButton::HideRows,
     ];
 
     pub fn command(self) -> u32 {
@@ -286,7 +293,25 @@ impl BarButton {
             BarButton::Search => command::PALETTE,
             BarButton::Sidebar => command::SIDEBAR,
             BarButton::Split => command::SPLIT,
+            BarButton::CopyMessage => command::COPY_MESSAGES,
+            BarButton::Bookmark => command::BOOKMARK,
+            BarButton::HideRows => command::HIDE_ROWS,
         }
+    }
+
+    /// The details pane's buttons, left to right.
+    pub const IN_DETAILS: [BarButton; 3] = [
+        BarButton::CopyMessage,
+        BarButton::Bookmark,
+        BarButton::HideRows,
+    ];
+
+    /// A button at the end of the details pane's top line, for its row.
+    pub fn in_details(self) -> bool {
+        matches!(
+            self,
+            BarButton::CopyMessage | BarButton::Bookmark | BarButton::HideRows
+        )
     }
 
     /// A button in the top bar, which works whatever is open below it, as
@@ -317,8 +342,13 @@ impl BarButton {
             BarButton::Pause => "",
             BarButton::ClearFilter | BarButton::ClearFind => "×",
             BarButton::FilterHistory | BarButton::FindHistory => "▾",
-            // Drawn by draw_search and draw_toggle.
-            BarButton::Search | BarButton::Sidebar | BarButton::Split => "",
+            // Drawn by draw_search, draw_toggle and draw_details_button.
+            BarButton::Search
+            | BarButton::Sidebar
+            | BarButton::Split
+            | BarButton::CopyMessage
+            | BarButton::Bookmark
+            | BarButton::HideRows => "",
         }
     }
 
@@ -336,6 +366,11 @@ impl BarButton {
             BarButton::Search => SEARCH_LABEL,
             BarButton::Sidebar => "Sidebar",
             BarButton::Split => "Split view",
+            // What they say for one row that isn't bookmarked. The workspace's
+            // button_label says what they do now.
+            BarButton::CopyMessage => "Copy message",
+            BarButton::Bookmark => "Add bookmark",
+            BarButton::HideRows => "Hide rows like this",
         }
     }
 
@@ -526,6 +561,72 @@ fn draw_search(canvas: &mut dyn Canvas, rect: Rect, shortcut: &str, theme: &Them
     canvas.pop_clip();
 }
 
+/// The space between the details pane's buttons, and around their labels.
+const DETAILS_BUTTON_GAP: f32 = 6.0;
+const DETAILS_BUTTON_PADDING: f32 = 10.0;
+/// The least room the details pane's top line keeps for the row's fields.
+/// A narrower pane goes without the buttons, as the row's menu has them all.
+const MIN_FIELDS_WIDTH: f32 = 320.0;
+
+/// Places the details pane's buttons at the right end of its top line, in
+/// [`BarButton::IN_DETAILS`] order.
+fn details_buttons(pane: Rect, labels: [&str; 3], canvas: &mut dyn Canvas) -> [Rect; 3] {
+    let line = super::details::top_line(pane);
+    let widths =
+        labels.map(|label| canvas.text_width(label, FontRole::Ui) + 2.0 * DETAILS_BUTTON_PADDING);
+    let all = widths.iter().sum::<f32>() + DETAILS_BUTTON_GAP * 2.0;
+    if line.width() - all < MIN_FIELDS_WIDTH {
+        return [Rect::default(); 3];
+    }
+    let mut rects = [Rect::default(); 3];
+    let mut right = line.right;
+    for (rect, width) in rects.iter_mut().zip(widths).rev() {
+        *rect = Rect::new(right - width, line.top, right, line.bottom);
+        right = rect.left - DETAILS_BUTTON_GAP;
+    }
+    rects
+}
+
+/// A details pane button: an outlined label, like the top bar's search box,
+/// in secondary text on the pane's color, or the hover pair while hovered.
+fn draw_details_button(
+    canvas: &mut dyn Canvas,
+    rect: Rect,
+    label: &str,
+    theme: &Theme,
+    hovered: bool,
+) {
+    if rect.width() <= 0.0 {
+        return;
+    }
+    let (background, color) = if hovered {
+        (
+            theme.hover_background,
+            theme.on_highlight(theme.primary_text),
+        )
+    } else {
+        (theme.panel_background, theme.secondary_text)
+    };
+    canvas.fill_rounded(rect, 5.0, theme.border);
+    canvas.fill_rounded(
+        Rect::new(
+            rect.left + 1.0,
+            rect.top + 1.0,
+            rect.right - 1.0,
+            rect.bottom - 1.0,
+        ),
+        4.0,
+        background,
+    );
+    let text = Rect::new(
+        rect.left + DETAILS_BUTTON_PADDING,
+        rect.top,
+        rect.right,
+        rect.bottom,
+    );
+    canvas.text(label, text, UI_LEFT, color);
+}
+
 /// A top bar toggle: a window's outline, divided where the pane it stands
 /// for ends, at `divide` of its width. It's filled while on, as an active
 /// severity chip is. Straight lines in whole pixels keep it crisp at any
@@ -603,6 +704,8 @@ struct Layout {
     search: Rect,
     sidebar_button: Rect,
     split_button: Rect,
+    /// The details pane's buttons, in [`BarButton::IN_DETAILS`] order.
+    details_buttons: [Rect; 3],
     tabs: Rect,
     filter: Rect,
     find: Rect,
@@ -4426,6 +4529,22 @@ impl Workspace {
         canvas: &mut dyn Canvas,
         commands: &mut Commands,
     ) -> bool {
+        // The pane's buttons run their command, and the text under them
+        // isn't selected. A quick second press does nothing more.
+        let pressed = match event {
+            Event::MouseDown(point, ..) | Event::DoubleClick(point, _) => {
+                self.button_at(point).filter(|button| button.in_details())
+            }
+            _ => None,
+        };
+        if let Some(pressed) = pressed {
+            if matches!(event, Event::MouseDown(_, MouseButton::Left, _)) {
+                self.run_command(pressed.command(), commands);
+            }
+            commands.redraw();
+            commands.accessibility_changed();
+            return true;
+        }
         let (area, pointer, on_grid) =
             (self.layout.details, self.pointer, self.focus == Focus::Grid);
         let Some(tab) = self.tabs.get_mut(self.active) else {
@@ -4753,6 +4872,8 @@ impl Workspace {
             search,
             sidebar_button,
             split_button,
+            // Placed once the details pane knows what it shows, below.
+            details_buttons: [Rect::default(); 3],
             tabs,
             filter: focused.filter,
             find: focused.find,
@@ -4852,8 +4973,24 @@ impl Workspace {
             }
         }
         let details = self.layout.details;
+        let shows_row = self
+            .active_tab()
+            .is_some_and(|tab| tab.details.shown().is_some());
+        let labels = BarButton::IN_DETAILS.map(|button| self.button_label(button));
+        self.layout.details_buttons = if shows_row {
+            details_buttons(details, labels, canvas)
+        } else {
+            [Rect::default(); 3]
+        };
+        // The row's fields stop short of the buttons.
+        let first = self.layout.details_buttons[0];
+        let reserved = if first.width() > 0.0 {
+            super::details::top_line(details).right - first.left + DETAILS_BUTTON_GAP * 2.0
+        } else {
+            0.0
+        };
         if let Some(tab) = self.tabs.get_mut(self.active) {
-            tab.details.arrange(canvas, details);
+            tab.details.arrange(canvas, details, reserved);
         }
         // A list closes once its box loses focus, however that happened.
         if self
@@ -4958,6 +5095,8 @@ impl Workspace {
             .history
             .as_ref()
             .and_then(|open| BarButton::history_of(open.field));
+        let details_labels = BarButton::IN_DETAILS.map(|button| self.button_label(button));
+        let button_hover = self.button_hover;
         match self.tabs.get_mut(self.active) {
             _ if home => self.home.draw(canvas, theme, focus == Focus::Grid),
             None => {}
@@ -4990,6 +5129,14 @@ impl Workspace {
                 );
                 if self.show_details && tab.document().is_some() {
                     tab.details.draw(canvas, layout.details, theme);
+                    for ((button, rect), label) in BarButton::IN_DETAILS
+                        .into_iter()
+                        .zip(layout.details_buttons)
+                        .zip(details_labels)
+                    {
+                        let hovered = button_hover == Some(button);
+                        draw_details_button(canvas, rect, label, theme, hovered);
+                    }
                 }
             }
         }
@@ -5172,9 +5319,30 @@ impl Workspace {
             (BarButton::Search, layout.search),
             (BarButton::Sidebar, layout.sidebar_button),
             (BarButton::Split, layout.split_button),
+            (BarButton::CopyMessage, layout.details_buttons[0]),
+            (BarButton::Bookmark, layout.details_buttons[1]),
+            (BarButton::HideRows, layout.details_buttons[2]),
         ]
         .into_iter()
         .filter(|(_, rect)| rect.width() > 0.0)
+    }
+
+    /// What a button says now. The details pane's say what they'll do, as
+    /// the row's menu does: messages for several rows, and Remove bookmark
+    /// for a row that has one.
+    pub fn button_label(&self, button: BarButton) -> &'static str {
+        let tab = self.active_tab();
+        let several = tab
+            .and_then(|tab| tab.view.selection())
+            .is_some_and(|rows| rows.end() > rows.start());
+        let bookmarked = tab
+            .and_then(|tab| Some((tab.rows()?, tab.view.cursor()?)))
+            .is_some_and(|(rows, row)| rows.bookmarked(row));
+        match button {
+            BarButton::CopyMessage if several => "Copy messages",
+            BarButton::Bookmark if bookmarked => "Remove bookmark",
+            _ => button.label(tab.is_some_and(Tab::is_paused)),
+        }
     }
 
     fn button_at(&self, point: Point) -> Option<BarButton> {
@@ -6433,6 +6601,58 @@ mod tests {
         assert!(narrow
             .iter()
             .any(|op| matches!(op, DrawOp::Text(text, ..) if *text == message)));
+    }
+
+    #[test]
+    fn the_details_buttons_act_on_the_selected_row_and_say_what_they_do() {
+        let (_dir, mut workspace) = opened(10);
+        workspace.tabs[0].select_file_row(3);
+        settle(&mut workspace, |workspace| {
+            workspace.tabs[0].details.shown().is_some()
+        });
+        assert_eq!(
+            workspace
+                .bar_buttons()
+                .filter(|(button, _)| button.in_details())
+                .count(),
+            3
+        );
+        let details = workspace.layout.details;
+        assert!(workspace.layout.details_buttons[2].right <= details.right);
+        assert_eq!(workspace.button_label(BarButton::Bookmark), "Add bookmark");
+
+        click_button(&mut workspace, BarButton::Bookmark);
+        let bookmarked = |workspace: &Workspace| {
+            let tab = &workspace.tabs[0];
+            tab.rows().unwrap().bookmarked(tab.view.cursor().unwrap())
+        };
+        assert!(bookmarked(&workspace));
+        assert_eq!(
+            workspace.button_label(BarButton::Bookmark),
+            "Remove bookmark"
+        );
+        settle(&mut workspace, |_| true);
+        click_button(&mut workspace, BarButton::Bookmark);
+        assert!(!bookmarked(&workspace));
+        assert!(
+            workspace.tabs[0].details.selection().is_empty(),
+            "the press didn't select the text under it"
+        );
+
+        settle(&mut workspace, |_| true);
+        click_button(&mut workspace, BarButton::CopyMessage);
+        assert!(workspace.copying.is_some(), "the copy started");
+
+        // A narrow pane goes without them, as the row's menu has them all.
+        workspace.draw(
+            &mut RecordingCanvas::new(),
+            (500.0, 600.0),
+            1.0,
+            &mut Commands::default(),
+        );
+        assert!(!workspace
+            .bar_buttons()
+            .any(|(button, _)| button.in_details()));
     }
 
     #[test]
