@@ -295,6 +295,7 @@ fn scan_with_sizes(
         Format::Plain | Format::Custom => encoding.encode_ascii(b"\n"),
         Format::Sccm => encoding.encode_ascii(b"\n<![LOG["),
         Format::Event => encoding.encode_ascii(&[b'\n', crate::parse::EVENT_START]),
+        Format::Dump => encoding.encode_ascii(&[b'\n', crate::parse::DUMP_START]),
     };
     let scanner = Scanner {
         source,

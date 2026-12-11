@@ -16,6 +16,9 @@ const SCCM_END: &[u8] = b"]LOG]!>";
 /// Starts each row of an event log as TraceView writes it, a record
 /// separator that event text can't hold, as it's taken out when written.
 pub const EVENT_START: u8 = 0x1E;
+/// Starts each row of a crash dump's summary as TraceView writes it, a group
+/// separator, which a dump's text never holds, as the reader replaces it.
+pub const DUMP_START: u8 = 0x1D;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -30,6 +33,12 @@ pub enum Format {
     /// provider, event ID and computer, separated by tabs, then its message,
     /// which can take several lines.
     Event = 3,
+    /// A crash dump's summary, as TraceView writes one from a `.dmp` file.
+    /// Its rows are laid out as an event log's, but start with
+    /// [`DUMP_START`], and hold the kind of row, such as `Exception` or
+    /// `Module`, the thread and the module where an event has its provider,
+    /// event ID and computer.
+    Dump = 4,
 }
 
 impl Format {
@@ -39,7 +48,18 @@ impl Format {
             1 => Some(Format::Sccm),
             2 => Some(Format::Custom),
             3 => Some(Format::Event),
+            4 => Some(Format::Dump),
             _ => None,
+        }
+    }
+
+    /// The byte that starts each row, for the formats TraceView writes
+    /// itself: event logs and crash dumps.
+    pub fn row_start(self) -> Option<u8> {
+        match self {
+            Format::Event => Some(EVENT_START),
+            Format::Dump => Some(DUMP_START),
+            Format::Plain | Format::Sccm | Format::Custom => None,
         }
     }
 }
@@ -200,9 +220,10 @@ pub fn fields<'a>(format: Format, row: &'a [u8], context: &ParseContext) -> Fiel
         Format::Sccm => {
             sccm_fields(line).unwrap_or_else(|| Fields::message_only(line, level::detect(line)))
         }
-        Format::Event => {
-            event_fields(line).unwrap_or_else(|| Fields::message_only(line, Level::Info))
-        }
+        Format::Event => event_fields(line, EVENT_START)
+            .unwrap_or_else(|| Fields::message_only(line, Level::Info)),
+        Format::Dump => event_fields(line, DUMP_START)
+            .unwrap_or_else(|| Fields::message_only(line, Level::Info)),
         // A line the pattern doesn't match is shown whole, with its level
         // from its words, as plain text with no time would be.
         Format::Custom => context
@@ -226,9 +247,9 @@ pub fn utc_offset(format: Format, row: &[u8]) -> Option<i32> {
             let attributes = &line[SCCM_START.len() + message.len() + SCCM_END.len()..];
             bias_offset(sccm_attribute(attributes, b"time=\""))
         }
-        Format::Event => {
+        Format::Event | Format::Dump => {
             time::parse_iso(
-                line.strip_prefix(&[EVENT_START])?
+                line.strip_prefix(&[format.row_start()?])?
                     .split(|byte| *byte == b'\t')
                     .next()?,
             )?
@@ -288,18 +309,24 @@ pub fn searchable(format: Format, row: &[u8]) -> &[u8] {
         Format::Custom => line,
         Format::Sccm => sccm_message(line).unwrap_or(line),
         // The provider, event ID, computer and message, but not the time or
-        // level, which time and level filters cover.
-        Format::Event => event_parts(line).map_or(line, |parts| parts.searched),
+        // level, which time and level filters cover. A crash dump's rows the
+        // same.
+        Format::Event => event_parts(line, EVENT_START).map_or(line, |parts| parts.searched),
+        Format::Dump => event_parts(line, DUMP_START).map_or(line, |parts| parts.searched),
     }
 }
 
-/// Treats a file as an event log when it starts with an event row, and as
-/// SCCM when its start holds a complete entry.
+/// Treats a file as an event log or a crash dump's summary when it starts
+/// with one of their rows, and as SCCM when its start holds a complete entry.
 pub fn detect_format(head: &[u8]) -> Format {
-    let event = event_parts(trim_line_ending(head))
-        .is_some_and(|parts| time::parse_iso(parts.time).is_some());
-    if event {
-        return Format::Event;
+    for format in [Format::Event, Format::Dump] {
+        let starts = format.row_start().is_some_and(|start| {
+            event_parts(trim_line_ending(head), start)
+                .is_some_and(|parts| time::parse_iso(parts.time).is_some())
+        });
+        if starts {
+            return format;
+        }
     }
     let has_start = head.starts_with(SCCM_START) || memmem::find(head, b"\n<![LOG[").is_some();
     if has_start && memmem::find(head, SCCM_END).is_some() {
@@ -384,7 +411,7 @@ fn sccm_fields(line: &[u8]) -> Option<Fields<'_>> {
     })
 }
 
-/// The parts of an event row.
+/// The parts of an event row, or of a crash dump's row, laid out the same.
 struct EventParts<'a> {
     time: &'a [u8],
     level: &'a [u8],
@@ -396,8 +423,9 @@ struct EventParts<'a> {
     searched: &'a [u8],
 }
 
-fn event_parts(line: &[u8]) -> Option<EventParts<'_>> {
-    let body = line.strip_prefix(&[EVENT_START])?;
+/// Splits a row that starts with `start`: [`EVENT_START`] or [`DUMP_START`].
+fn event_parts(line: &[u8], start: u8) -> Option<EventParts<'_>> {
+    let body = line.strip_prefix(&[start])?;
     let mut fields = body.splitn(6, |byte| *byte == b'\t');
     let time = fields.next()?;
     let level = fields.next()?;
@@ -423,10 +451,10 @@ fn event_parts(line: &[u8]) -> Option<EventParts<'_>> {
     })
 }
 
-/// A Windows event's row. Its levels are Event Viewer's, and Verbose is
-/// debug.
-fn event_fields(line: &[u8]) -> Option<Fields<'_>> {
-    let parts = event_parts(line)?;
+/// A Windows event's row, or a crash dump's. Its levels are Event Viewer's,
+/// and Verbose is debug.
+fn event_fields(line: &[u8], start: u8) -> Option<Fields<'_>> {
+    let parts = event_parts(line, start)?;
     let level = match parts.level {
         b"Critical" => Level::Critical,
         b"Error" => Level::Error,
@@ -2330,6 +2358,34 @@ mod tests {
         );
         assert_eq!(
             detect_format(b"2026-11-20 09:51:57 \x1E text"),
+            Format::Plain
+        );
+    }
+
+    #[test]
+    fn crash_dump_rows_read_as_event_rows_with_their_own_start() {
+        let row = "\u{1D}2026-12-11 09:51:57.000-06:00\tError\tException\t7712\tcontoso.dll\tException 0xC0000005 at contoso.dll+0x1A2B3\n";
+        let parsed = fields(Format::Dump, row.as_bytes(), &CONTEXT);
+        assert_eq!(stamp_text(&parsed), "2026-12-11T09:51:57.000");
+        assert_eq!(parsed.level, Level::Error);
+        assert_eq!(parsed.component, b"Exception");
+        assert_eq!(parsed.thread, b"7712");
+        assert_eq!(parsed.source, b"contoso.dll");
+        assert_eq!(
+            parsed.message,
+            b"Exception 0xC0000005 at contoso.dll+0x1A2B3"
+        );
+        assert_eq!(utc_offset(Format::Dump, row.as_bytes()), Some(-360));
+        let searched = display(searchable(Format::Dump, row.as_bytes()));
+        assert!(searched.starts_with("Exception\t7712"), "{searched}");
+
+        assert_eq!(detect_format(row.as_bytes()), Format::Dump);
+        // Each format's rows read only with their own start.
+        let event = row.replace('\u{1D}', "\u{1E}");
+        assert_eq!(detect_format(event.as_bytes()), Format::Event);
+        assert_eq!(fields(Format::Event, row.as_bytes(), &CONTEXT).stamp, None);
+        assert_eq!(
+            detect_format(b"\x1Dnot a time\tInformation\tModule\t\ta.dll\tx"),
             Format::Plain
         );
     }

@@ -16,7 +16,7 @@ use super::rules::RuleSet;
 use super::search::{self, Matches, Target};
 use super::settings::Settings;
 use super::watch::{Applied, Watcher};
-use crate::events;
+use crate::{dumps, events};
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Component, Path, PathBuf, Prefix};
@@ -322,6 +322,13 @@ fn open_logs(
                 let (log, stats) = LogFile::open_with(&feed.path(), None, &[], &AtomicU64::new(0))?;
                 (log, stats, Some(feed))
             }
+            // A crash dump's summary is read the same way, and isn't followed.
+            None if dumps::is_dump(path) => {
+                let copy = dumps::convert(path).map_err(io::Error::other)?;
+                let feed = events::Feed::new(copy, None);
+                let (log, stats) = LogFile::open_with(&feed.path(), None, &[], &AtomicU64::new(0))?;
+                (log, stats, Some(feed))
+            }
             None => {
                 let (log, stats) = LogFile::open_with_formats(path, formats, progress)?;
                 (log, stats, None)
@@ -381,10 +388,11 @@ impl Tab {
     /// Opens one log, or merges several, reading each with a custom format if
     /// one suits it.
     pub fn open(paths: Vec<PathBuf>, formats: Vec<Arc<CustomFormat>>, waker: &Waker) -> Self {
-        // Event logs count events read, not bytes, so they're left out.
+        // Event logs count events read, not bytes, and only a few bytes of a
+        // crash dump are read, so they're left out.
         let size = paths
             .iter()
-            .filter(|path| events::source(path).is_none())
+            .filter(|path| events::source(path).is_none() && !dumps::is_dump(path))
             .map(|path| std::fs::metadata(path).map_or(0, |metadata| metadata.len()))
             .sum();
         let bytes_done = Arc::new(AtomicU64::new(0));
@@ -1360,9 +1368,13 @@ impl Tab {
     /// the file: its encoding, size, format and how it was opened.
     pub fn status_sides(&self) -> (String, String) {
         let document = match &self.content {
+            // An event log counts its events. A crash dump has none to count.
             Content::Opening(opening) if opening.size == 0 => {
                 let events = opening.bytes_done.load(Ordering::Relaxed) as usize;
-                let reading = format!("Reading {}: {} events", self.title(), with_commas(events));
+                let reading = match events {
+                    0 => format!("Reading {}", self.title()),
+                    _ => format!("Reading {}: {} events", self.title(), with_commas(events)),
+                };
                 return (reading, String::new());
             }
             Content::Opening(opening) => {

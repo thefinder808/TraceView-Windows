@@ -23,6 +23,7 @@ crates/
     parse.rs      splits one row into fields, for every supported format, and finds the hint
                   some plain formats give in their first lines, such as a #Fields line
     custom.rs     formats defined by a regex, and choosing one for a file
+    dumps.rs      crash dumps: what crashed and where, and the loaded modules, read from a .dmp file
     index.rs      parallel scan into compact per-row arrays
     cache.rs      on-disk index cache
     file.rs       an open log: row reading, and live refresh split into prepare and apply
@@ -61,6 +62,7 @@ crates/
                   Tools menu and the start page, and takes both back
     updates.rs    auto-updates: checks GitHub, checks a download and swaps it in
     events.rs     event logs: writes a .evtx file or named log as rows the engine reads
+    dumps.rs      crash dumps: writes a .dmp file's summary as rows the engine reads
     gui/          app (connects the window and renderer to the workspace)
                   workspace (menus, tabs, focus, layout, input routing, and the
                   find and pause buttons, which run the same commands as F3,
@@ -188,6 +190,7 @@ Theme files reload as a set when any of them changes. The menu lists them again,
 |---|---|---|
 | SCCM / CMTrace | `<![LOG[msg]LOG]!><time="..." ...>` | Multi-line entries are one row |
 | Windows events, as TraceView writes them | `␞2026-11-20 09:51:57.123-06:00⇥Error⇥Disk⇥7⇥SRV01⇥msg` | `Format::Event`. Each row starts with a record separator, U+001E, which is taken out of events' own text when it's written, so a message can take several lines and a crafted event can't start a row of its own. The provider is the component, the event ID the thread, and the computer the source. The levels are Event Viewer's, and Verbose is debug. Searches cover the provider, ID, computer and message |
+| Crash dumps, as TraceView writes them | `␝2026-12-11 09:26:40.000-06:00⇥Error⇥Exception⇥7712⇥contoso.dll⇥Exception 0xC0000005 at contoso.dll+0x1A2B3 on thread 7712.` | `Format::Dump`. A `.dmp` file's summary, laid out as event rows but starting with a group separator, U+001D, which the dump reader takes out of a dump's text. The kind of row (Process, Exception, System, Dump or Module) is the component, the exception's thread the thread, and the module the source. The grid calls them Kind, Thread and Module, and hides Thread at first |
 | CBS and DISM | `2026-04-23 14:25:00, Info  CBS  msg` | Windows servicing logs |
 | Windows Update `ReportingEvents.log` | `{GUID}⇥2026-11-02 15:37:25:598-0500⇥…⇥Failure⇥Software Synchronization⇥msg` | Tab-separated, UTF-16. The operation is the component, the program that asked the thread, the event's name the source, and `Failure` an error. A colon comes before the milliseconds |
 | ConfigMgr site server | `msg  $$<SMS_EXECUTIVE><11-18-2026 09:30:12.123+300><thread=5112 (0x13F8)>` | As CMTrace reads them. There's no level, so the words decide. The part from `$$<` on isn't searched, as SCCM's attributes aren't |
@@ -369,6 +372,17 @@ Windows event logs are binary, and read through Windows' own event log API, so `
 - **Speed:** writing out the messages takes about 90% of the time, so the log is split evenly across up to 16 threads, each with its own query that seeks to its stretch, and the stretches are written in order. The System log of 53,000 events reads in about 1.7 s on 24 threads, against 5.2 s on one.
 - **The copy is temporary,** so logs such as Security don't stay behind in the user's profile. The command line deletes it as soon as the engine has it open: the engine opens files allowing deletion, so Windows finishes deleting it when the log is closed, even after a crash. A log read this way is shown under its own path or name, with `LogFile::show_as`. The viewer keeps the copy in an `events::Feed` with the tab's source, and deletes it when the tab closes. Copies left by a crash are cleared a day later.
 - **Following:** for one of this PC's logs, the feed's thread asks every two seconds for events after the last record written, and appends them to the copy, so the engine's ordinary live tail shows them. A copy is never opened with a custom format or the index cache, since it's TraceView's own text and gone when it closes.
+
+## Crash dumps
+
+A program's crash dump is binary. `tv-engine::dumps` reads it in safe Rust, from Microsoft's published layout, so it's covered by the engine's tests and fuzzing and needs nothing from Windows. `traceview::dumps` writes what it finds as rows.
+
+- **What's read:** minidumps, the one format Windows Error Reporting, procdump, Task Manager and debuggers all write, small or full. The reader takes the header and its list of streams, then four streams: system information (Windows' version and build, the CPU, the processor count, and workstation or server), misc information (the process ID and when it started), the exception (its code, address, thread and parameters) and the module list (each module's base address, size, file version and path). The program's memory, handles and token are never read, as they can hold passwords and secrets, and a test counts the bytes read to hold it to that. Blue-screen dumps start with `PAGEDUMP` or `PAGEDU64`, another format, and are refused with a message for now.
+- **Reads:** the reader is generic over `Read + Seek`, like `zips`, and reads only what it needs: the header, the stream list, each stream, and the modules' names in one block when they lie within 8 MiB of each other, as writers keep them. So a full dump of several gigabytes on a share takes a handful of reads.
+- **Untrusted input:** every offset and length is checked against the file. At most 1,000 streams and 10,000 modules are read, and names are cut at 1,024 characters, so a crafted dump can't make it allocate much, even by pointing every module at one name. Control characters in names are replaced, so a name can't start a row. A stream that's damaged is left out and named in a Warning row, so the rest still shows, while a damaged header or a failed read is an error. Random-input tests and the `read_dump` fuzz target cover it.
+- **Rows:** the summary is written to a temporary text file as `Format::Dump` rows, which the engine opens like any log, as event logs are, so filters, find, merging, summaries and the command line work on dumps. Modules come first, then the process, the PC and the exception, as a log opens at its end, so the crash is the row seen first, and `--newest-first` lists it first. A dump is one moment, so every row takes the time it was written, in this PC's time zone. A row at the time the process started would make summaries report the days it ran as a gap. The program is the first module named `.exe`. The exception's address is shown as `module+offset` with that module's version, or as an address in no loaded module, as for .NET code compiled while it ran. The code is written in hex, so Error Lookup and summaries explain it as they do in logs.
+- **The copy is temporary,** as an event log's is: the viewer keeps it in an `events::Feed` that follows nothing and deletes it when the tab closes, and the command line deletes it as soon as it's open. Its file name starts with `dump-`, so copies left by a crash are cleared with event logs'.
+- **Not read:** function names and stacks, which need symbols; each thread's top frame, which needs each CPU's register layout and is rarely more than a wait in `ntdll`; and module dates, which Windows' own modules fill with a build hash. A .NET program's crash shows as `0xE0434352` in `KERNELBASE.dll`, since the .NET exception isn't in these streams.
 
 ## Updates
 

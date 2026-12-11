@@ -162,7 +162,7 @@ fn detect_layout(
     };
     let hint = match format {
         Format::Plain => parse::hint_for(text),
-        Format::Sccm | Format::Custom | Format::Event => Hint::None,
+        Format::Sccm | Format::Custom | Format::Event | Format::Dump => Hint::None,
     };
     // A log in UTC is indexed in this PC's time zone, so an index cached in
     // another zone is rebuilt.
@@ -348,6 +348,7 @@ impl LogFile {
             (Format::Custom, Some(custom)) => custom.name(),
             (Format::Sccm, _) => "SCCM",
             (Format::Event, _) => "Event log",
+            (Format::Dump, _) => "Crash dump",
             _ => "Text",
         }
     }

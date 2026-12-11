@@ -12,9 +12,10 @@ use std::path::{Path, PathBuf};
 /// Version 3 added the custom format key, and version 4 reads the times and
 /// levels of Windows Update's ReportingEvents.log, so older entries are
 /// rebuilt once. Later versions each read more formats' times and levels,
-/// version 11 makes a blank line part of the row before it, and version 12
-/// keeps a row whose text follows more than a megabyte of blanks.
-const MAGIC: &[u8; 8] = b"TVIDX12\0";
+/// version 11 makes a blank line part of the row before it, version 12
+/// keeps a row whose text follows more than a megabyte of blanks, and
+/// version 13 reads a file that starts with a crash dump's row as one.
+const MAGIC: &[u8; 8] = b"TVIDX13\0";
 const HEADER_LEN: usize = 8 + 8 + 8 + 8 + 8 + 8 + 1 + 1 + 4 + 8;
 const BYTES_PER_ROW: u64 = 5 + 1 + 4;
 /// The cache's size limit. The oldest entries go first when it's exceeded.
