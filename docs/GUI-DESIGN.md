@@ -531,6 +531,15 @@ The RDP window was minimized for these frame times, so they leave out presenting
 - **One of this PC's logs is followed:** every two seconds a thread adds new events to its copy, and the tab's live tail shows them as it does new lines in any log. A saved `.evtx` file isn't followed.
 - **The copy goes with the tab.** Closing the tab stops the thread and deletes the copy.
 
+## Crash dumps
+
+[ARCHITECTURE.md](ARCHITECTURE.md#crash-dumps) has how dumps are read.
+
+- **A `.dmp` file opens like any log,** from the Open dialog, whose filter takes `.dmp` too, by dropping it on the window, or from the command line, as a short summary with every row at the time the dump was written. The modules come first and the exception last, so the crash, the process and the PC are the rows on screen when it opens at its end.
+- **Columns are named for a dump:** Kind (Process, Exception, System, Dump or Module) for the component and Module for the source, which shows at first, while Thread, which only the exception has, is hidden. The exception's row is an error, so Next error and the severity chips find it.
+- **Opening says "Reading" and the file's name,** with no percentage or count, as only a few small parts of the file are read.
+- **The copy goes with the tab,** as an event log's does, and a dump isn't followed.
+
 ## Scrolling sideways
 
 [ARCHITECTURE.md](ARCHITECTURE.md#scrolling-sideways) has how far the grid scrolls and how rows are measured.

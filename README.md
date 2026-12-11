@@ -300,6 +300,23 @@ traceview query \\SRV01\c$\Windows\System32\winevt\Logs\Application.evtx --text 
 
 Each event is a row with its time in this PC's time zone, its level, and Event Viewer's Source, Event ID and Computer, which the command line calls the component, thread and source. Messages are the ones Event Viewer shows, from the message files of the software installed on this PC. An event this PC has no message for shows its own values instead. Logs this PC lets you read in Event Viewer work without administrator rights, but the files under `C:\Windows\System32\winevt\Logs` need them.
 
+## Crash dumps
+
+TraceView opens a program's crash dump (`.dmp`), such as the ones Windows Error Reporting saves in `%LOCALAPPDATA%\CrashDumps`, or that procdump and Task Manager write, as a short summary:
+
+- the program and its process ID, and when it started;
+- the exception, such as `0xC0000005`, with the module and offset it happened at, as in `contoso.dll+0x1A2B3`, and that module's version;
+- the PC's Windows build, processor and processor count;
+- each loaded module, with its version and address.
+
+The modules come first and the exception last, so the crash is on screen when the dump opens. Open one from File > Open, by dropping it on the window, or on the command line, where `--newest-first` lists the crash first:
+
+```powershell
+traceview query "$env:LOCALAPPDATA\CrashDumps\app.exe.4180.dmp" --format lines --newest-first
+```
+
+Error Lookup and summaries explain the exception's code as they do in logs, and a dump merges with logs by time, so the crash sits beside the program's own log lines. Only those few parts of the dump are read, never the program's memory, which can hold passwords. There are no function names or stacks, which need a debugger such as WinDbg. A .NET program's crash shows as `0xE0434352` in `KERNELBASE.dll`, without the .NET exception. Blue-screen dumps, in `C:\Windows\Minidump`, can't be read yet.
+
 ## Privacy
 
 TraceView sends no telemetry and has no accounts, and your logs stay on your PC. The only thing it connects to is GitHub, to check for updates: once a day, and when you choose Help > Check for updates, the viewer asks for the latest release's `SHA256SUMS.txt`, and downloads a newer `traceview.exe` if there is one. GitHub sees this PC's address and the version of TraceView asking, as it would for any download. While checking a signature, Windows may also ask the certificate's authority, Microsoft, whether it was revoked, as it does before running a downloaded program. The command line never connects. [Updates](#updates) says how to turn checks off.
@@ -312,7 +329,7 @@ It only writes:
 - a copy of itself in `%LOCALAPPDATA%\Programs\TraceView`, a Start menu shortcut in `%APPDATA%\Microsoft\Windows\Start Menu\Programs`, and that folder on your PATH, only if you install it or set it up for AI agents, which also writes a skill file for each AI agent found, and rewrites it when an update changes it. Updates replace that copy, keeping the one before beside it, as `traceview.exe.1.old`, until a later launch once it's no longer running;
 - `%LOCALAPPDATA%\TraceView\update-checked`, an empty file whose time says when it last checked for updates;
 - nothing for watching a log, but Windows keeps the notifications it shows, with the matching row's text, in its notification history until they're cleared;
-- a temporary text copy of each event log it reads, in `%TEMP%\TraceView`. The viewer deletes it when its tab closes. The command line deletes it as soon as it's open, which Windows finishes when the command ends. One left by a crash is cleared a day later.
+- a temporary text copy of each event log it reads, and of each crash dump's summary, in `%TEMP%\TraceView`. The viewer deletes it when its tab closes. The command line deletes it as soon as it's open, which Windows finishes when the command ends. One left by a crash is cleared a day later.
 
 ## Removing it
 

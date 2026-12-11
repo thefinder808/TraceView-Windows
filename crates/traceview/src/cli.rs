@@ -58,6 +58,12 @@ or eventlog:Microsoft-Windows-TaskScheduler/Operational. Each event is a row
 with its time in this PC's time zone, its level, its provider as the component,
 its event ID as the thread and its computer as the source.
 
+A crash dump (.dmp) from Windows Error Reporting, procdump or Task Manager reads
+as a short summary, all at the time it was written: each loaded module, the
+process, the PC, then the exception with the module and offset it happened at,
+so --newest-first shows the crash first. The kind of row, such as Exception or
+Module, is the component. Blue-screen dumps can't be read yet.
+
 Choosing logs:
   --recurse            Read the logs in subfolders too
   --current-only       Skip rotated copies when reading a folder
@@ -1181,8 +1187,13 @@ fn open_log(
     no_cache: bool,
     formats: &[Arc<CustomFormat>],
 ) -> Result<(LogFile, OpenStats), Failure> {
-    if let Some(source) = crate::events::source(path) {
-        return crate::events::open(source, path).map_err(|message| {
+    let converted = match crate::events::source(path) {
+        Some(source) => Some(crate::events::open(source, path)),
+        None if crate::dumps::is_dump(path) => Some(crate::dumps::open(path)),
+        None => None,
+    };
+    if let Some(opened) = converted {
+        return opened.map_err(|message| {
             (
                 "open_failed",
                 format!("couldn't read {}: {message}", path.display()),

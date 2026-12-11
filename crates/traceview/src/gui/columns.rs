@@ -66,12 +66,15 @@ impl Column {
 
     /// The full name in a log of this format. Event logs name their columns
     /// as Event Viewer does: the provider is the Source, the thread the
-    /// event ID and the source the computer.
+    /// event ID and the source the computer. A crash dump's component is the
+    /// kind of row, such as Exception, and its source the module.
     pub fn label_for(self, format: Format) -> &'static str {
         match (format, self) {
             (Format::Event, Column::Component) => "Source",
             (Format::Event, Column::Thread) => "Event ID",
             (Format::Event, Column::Source) => "Computer",
+            (Format::Dump, Column::Component) => "Kind",
+            (Format::Dump, Column::Source) => "Module",
             _ => self.label(),
         }
     }
@@ -170,6 +173,7 @@ impl LogKind {
             Format::Plain => "plain".to_string(),
             Format::Sccm => "sccm".to_string(),
             Format::Event => "event".to_string(),
+            Format::Dump => "dump".to_string(),
             Format::Custom => format!("custom:{}", self.name.to_lowercase()),
         }
     }
@@ -179,6 +183,7 @@ impl LogKind {
         match self.format {
             Format::Sccm => "SCCM logs".to_string(),
             Format::Event => "event logs".to_string(),
+            Format::Dump => "crash dumps".to_string(),
             Format::Plain => "other logs".to_string(),
             Format::Custom => format!("{} logs", self.name),
         }
@@ -204,22 +209,24 @@ impl LogKind {
 }
 
 /// Every column in its default order for a built-in format. SCCM logs show
-/// the thread, as CMTrace does, and other logs rarely have one.
+/// the thread, as CMTrace does, and other logs rarely have one. A crash dump
+/// shows its module instead, as only its exception has a thread.
 pub fn defaults(format: Format) -> Vec<ColumnSpec> {
     Column::ALL
         .into_iter()
         .map(|column| ColumnSpec {
             column,
             // Event logs' providers have long names, and their ID column a
-            // longer title.
+            // longer title. A crash dump's kinds are short words.
             width: match (format, column) {
                 (Format::Event, Column::Component) => 34.0,
                 (Format::Event, Column::Thread) => 8.0,
+                (Format::Dump, Column::Component) => 10.0,
                 _ => column.default_width(),
             },
             shown: match column {
                 Column::Thread => matches!(format, Format::Sccm | Format::Event),
-                Column::Source => false,
+                Column::Source => format == Format::Dump,
                 _ => true,
             },
             format,
@@ -376,5 +383,13 @@ mod tests {
         assert_eq!(event[3].title(), "Event ID");
         assert!(event[3].shown);
         assert_eq!(Column::Level.label(), "Level");
+        // A crash dump shows the kind of row and its module, not the thread.
+        assert_eq!(Column::Component.label_for(Format::Dump), "Kind");
+        assert_eq!(Column::Thread.label_for(Format::Dump), "Thread");
+        assert_eq!(Column::Source.label_for(Format::Dump), "Module");
+        let dump = defaults(Format::Dump);
+        assert!(!dump[3].shown);
+        assert_eq!(dump[4].title(), "Module");
+        assert!(dump[4].shown);
     }
 }

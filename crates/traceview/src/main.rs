@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 mod cli;
+mod dumps;
 mod events;
 mod gui;
 mod setup;

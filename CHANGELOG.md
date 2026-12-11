@@ -2,6 +2,17 @@
 
 Each release's changes, newest first. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+**Viewer and command line**
+
+- Crash dumps (`.dmp`), such as the ones Windows Error Reporting saves in `%LOCALAPPDATA%\CrashDumps`, open as a short summary: the program and process, the exception with the module and offset it happened at, the Windows build, and each loaded module with its version. Error Lookup and summaries explain the exception's code. Only those parts of the dump are read, never the program's memory. There are no function names or stacks, and blue-screen dumps can't be read yet. Open one from File > Open, by dropping it on the window, or with `traceview query <dump>`.
+- Indexes of logs of 64 MB or more are rebuilt once, the next time each is opened.
+
+**AI agents**
+
+- The skill TraceView writes for AI agents says they can read crash dumps.
+
 ## 0.20.0
 
 A new look. Two themes, Graphite and Paper, with Graphite the default in dark mode; a top bar with a search box and buttons for the sidebar and split view; and a log pane that fits more rows, with errors and warnings tagged. The details pane has buttons for its row and a card for error codes, and a folder's logs show as a table you can sort by most errors. Still a beta, tested on Windows 11.

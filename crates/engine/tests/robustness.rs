@@ -217,7 +217,7 @@ fn check_log(bytes: &[u8]) -> Result<(), TestCaseError> {
 proptest! {
     #[test]
     fn parsing_any_row_never_panics(row in any_log()) {
-        for format in [Format::Plain, Format::Sccm, Format::Event] {
+        for format in [Format::Plain, Format::Sccm, Format::Event, Format::Dump] {
             let fields = parse::fields(format, &row, &CONTEXT);
             let _ = parse::searchable(format, &row);
             let mut template = Vec::new();

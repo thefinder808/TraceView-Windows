@@ -40,4 +40,11 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "read_dump"
+path = "fuzz_targets/read_dump.rs"
+test = false
+doc = false
+bench = false
+
 [workspace]

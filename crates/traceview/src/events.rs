@@ -161,7 +161,9 @@ fn clear_stale(folder: &Path) {
             .metadata()
             .and_then(|metadata| metadata.modified())
             .is_ok_and(|modified| now.duration_since(modified).unwrap_or_default() > STALE_AFTER);
-        let copy = name.starts_with("events-") || name.starts_with("zip-");
+        let copy = ["events-", "zip-", "dump-"]
+            .iter()
+            .any(|kind| name.starts_with(kind));
         if copy && name.ends_with(".log") && old {
             let _ = fs::remove_file(entry.path());
         }
@@ -169,7 +171,7 @@ fn clear_stale(folder: &Path) {
 }
 
 /// A new, empty file for a copy, named for what it's a copy of: `events` for
-/// an event log, or `zip` for a log in a zip.
+/// an event log, `zip` for a log in a zip, or `dump` for a crash dump.
 pub(crate) fn new_file(kind: &str) -> io::Result<(PathBuf, File)> {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let folder = folder();
@@ -251,7 +253,7 @@ fn level_word(level: u8) -> &'static str {
 }
 
 /// A one-line field: nothing in it may end the field or the row.
-fn field(text: &str) -> String {
+pub(crate) fn field(text: &str) -> String {
     text.chars()
         .map(|c| match c {
             '\t' | '\r' | '\n' | '\u{1E}' => ' ',
@@ -264,7 +266,7 @@ fn field(text: &str) -> String {
 }
 
 /// A message, which may take several lines, but never one that starts a row.
-fn message_text(text: &str) -> String {
+pub(crate) fn message_text(text: &str) -> String {
     text.replace("\r\n", "\n")
         .chars()
         .filter_map(|c| match c {
@@ -282,7 +284,13 @@ fn message_text(text: &str) -> String {
 /// `2026-11-20 09:51:57.123-06:00`, or none if it can't be shown.
 fn time_text(time: u64) -> Option<String> {
     let unix = i64::try_from(time / 10_000_000).ok()? - UNIX_EPOCH_SECONDS;
-    let millis = ((time / 10_000) % 1000) as u16;
+    local_time_text(unix, ((time / 10_000) % 1000) as u16)
+}
+
+/// A moment, given in seconds since 1970 in UTC, in this PC's time zone with
+/// its offset, as in `2026-11-20 09:51:57.123-06:00`, or none if it can't be
+/// shown.
+pub(crate) fn local_time_text(unix: i64, millis: u16) -> Option<String> {
     let offset = tv_platform::time_zone::offset_at(unix);
     let local = unix + i64::from(offset) * 60;
     let stamp = Stamp {

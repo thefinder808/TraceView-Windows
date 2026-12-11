@@ -8,6 +8,7 @@
 pub mod activity;
 pub mod cache;
 pub mod custom;
+pub mod dumps;
 pub mod encoding;
 pub mod file;
 pub mod index;
