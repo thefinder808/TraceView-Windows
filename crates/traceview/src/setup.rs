@@ -32,8 +32,9 @@ const DESCRIPTION: &str = "Investigate Windows logs, such as ConfigMgr (SCCM) cl
     server logs, Intune Management Extension, Windows Update, CBS, DISM, setup, Windows Installer \
     (MSI), PowerShell transcript, IIS, Windows Firewall, Group Policy (gpsvc) and Netlogon logs, \
     and Windows event logs, with the TraceView command line. Use when asked why an install, update, \
-    deployment, policy or logon failed, or to find errors in .log, .lo_ or .evtx files, a folder \
-    of logs, or zips of logs such as ConfigMgr's Support_<id>.zip.";
+    deployment, policy or logon failed or a program crashed, or to find errors in .log, .lo_ or \
+    .evtx files, crash dumps (.dmp), a folder of logs, or zips of logs such as ConfigMgr's \
+    Support_<id>.zip.";
 const UNDO: &str =
     "To undo it, choose Tools > Uninstall TraceView, or run `traceview setup --remove`.";
 /// What the Start menu shortcut says about TraceView.
@@ -202,7 +203,11 @@ timeline with repeats folded.
 4. Run `traceview lookup <code>` for an error code the summary didn't explain.
 5. Windows event logs read the same way: a saved .evtx file, or this PC's own logs as \
 `eventlog:System` or `eventlog:Microsoft-Windows-TaskScheduler/Operational`. Their provider is the \
-component and the event ID the thread, so `--component` finds a provider's events.
+component and the event ID the thread, so `--component` finds a provider's events. A crash \
+dump (.dmp) reads as a short summary, with the crash last: \
+`traceview query <dump> --format lines --newest-first --limit 5` gives the exception with the \
+module and offset it happened at, the PC and the process, then the loaded modules, and \
+`traceview lookup` explains the exception's code. It has no function names or stacks.
 6. A .zip of logs, such as the client logs ConfigMgr collects as Support_<id>.zip, reads like a \
 folder with all its subfolders. Give the zip, or the folder it's in, with --recurse for zips in \
 subfolders, such as one folder per PC. There's no need to unzip it first.
