@@ -5564,12 +5564,59 @@ mod tests {
         settle(&mut workspace, |workspace| {
             workspace.tabs[0].cursor_file_row().is_some()
         });
-        assert_eq!(workspace.tabs[0].cursor_file_row(), Some(4));
+        assert_eq!(
+            workspace.tabs[0].cursor_file_row(),
+            Some(49),
+            "the log opened at its end, so the newest match comes first"
+        );
+        send(&mut workspace, Event::KeyDown(Key::F(3), NONE));
+        assert_eq!(workspace.tabs[0].cursor_file_row(), Some(4), "it wraps");
         send(&mut workspace, Event::KeyDown(Key::F(3), NONE));
         assert_eq!(workspace.tabs[0].cursor_file_row(), Some(40));
         assert_eq!(workspace.tabs[0].find_summary().as_deref(), Some("2 of 11"));
         let rows = workspace.tabs[0].rows().unwrap();
         assert!(rows.highlighted(4) && rows.highlighted(49) && !rows.highlighted(5));
+    }
+
+    #[test]
+    fn a_new_find_starts_from_the_rows_on_screen() {
+        let (_dir, mut workspace) = opened(1000);
+        let find = |workspace: &mut Workspace, text: &str| {
+            workspace.tabs[0].find_field.set_text(text);
+            workspace.tabs[0].find_next(true, &Waker::detached());
+            settle(workspace, |workspace| {
+                workspace.tabs[0]
+                    .find_summary()
+                    .is_some_and(|summary| !summary.starts_with("Searching"))
+            });
+            workspace.tabs[0].cursor_file_row()
+        };
+        // Scrolled away from the selected row, it doesn't go back there.
+        workspace.tabs[0].select_file_row(5);
+        workspace.tabs[0].view.scroll_to(500.0);
+        assert_eq!(find(&mut workspace, "message 6"), Some(600));
+        // With the selected row on screen, it goes on from that row.
+        assert_eq!(find(&mut workspace, "level:error"), Some(603));
+    }
+
+    #[test]
+    fn a_filter_keeps_following_when_the_mouse_moves_before_it_is_drawn() {
+        let (_dir, mut workspace) = opened(1000);
+        let started = Instant::now();
+        workspace.tabs[0].filter_field.set_text("message");
+        workspace.tabs[0].apply_filter(&Waker::detached());
+        while !workspace.tabs[0].is_filtered() {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "never filtered"
+            );
+            workspace.woken(&mut Commands::default());
+        }
+        // The filter's rows are in place, but no frame has been drawn.
+        send(&mut workspace, Event::MouseMove(Point::new(600.0, 400.0)));
+        assert!(workspace.tabs[0].following);
+        settle(&mut workspace, |_| true);
+        assert!(workspace.tabs[0].view.visible_rows().any(|row| row == 999));
     }
 
     #[test]
