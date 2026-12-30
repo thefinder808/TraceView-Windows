@@ -545,6 +545,20 @@ impl Tab {
         self.following = self.view.at_bottom();
     }
 
+    /// Puts a new set of rows on screen, such as a filter's, with the row of
+    /// the file or merged timeline in `keep` selected. With none selected, a
+    /// view that was following stays at the end. That can't wait for the next
+    /// frame, as moving the mouse before then would find the view at the top
+    /// and stop following there.
+    fn show_new_rows(&mut self, count: usize, keep: Option<usize>) {
+        self.view.reset(count);
+        if let Some(row) = keep {
+            self.select_file_row(row);
+        } else if self.following {
+            self.view.scroll_to_end();
+        }
+    }
+
     /// Asks for the selected row's details and the rows on screen, which load
     /// in the background.
     pub fn request_rows(&mut self, waker: &Waker) {
@@ -701,10 +715,7 @@ impl Tab {
                     let keep = self.cursor_file_row();
                     self.filter = self.next_filter.take();
                     let shown = self.filter_rows().map_or(0, <[u32]>::len);
-                    self.view.reset(shown);
-                    if let Some(row) = keep {
-                        self.select_file_row(row);
-                    }
+                    self.show_new_rows(shown, keep);
                     let only_hiding =
                         self.filter_field.text().trim().is_empty() && self.chip.is_none();
                     self.message = Some(if only_hiding {
@@ -752,7 +763,7 @@ impl Tab {
                 Ok(false) => {}
                 Ok(true) => {
                     if let Some(forward) = self.step_when_found.take() {
-                        self.step_find(forward);
+                        self.show_first_match(forward);
                     }
                     changed = true;
                 }
@@ -877,7 +888,7 @@ impl Tab {
                 matches.restart(target.clone(), true, waker);
             }
             let count = self.rows().map_or(0, |rows| rows.row_count());
-            self.view.reset(count);
+            self.show_new_rows(count, None);
             self.details.refresh();
             self.message = Some("The file was replaced, so it was read again".to_string());
         } else {
@@ -945,6 +956,9 @@ impl Tab {
             let position = search::view_position(self.filter_rows(), position);
             self.view.select(position, false);
         }
+        if self.following {
+            self.view.scroll_to_end();
+        }
         self.details.refresh();
         true
     }
@@ -967,10 +981,7 @@ impl Tab {
             let keep = self.cursor_file_row();
             self.filter = None;
             let count = self.rows().map_or(0, |rows| rows.row_count());
-            self.view.reset(count);
-            if let Some(row) = keep {
-                self.select_file_row(row);
-            }
+            self.show_new_rows(count, keep);
             return true;
         }
         let Some(target) = self.document().map(Document::target) else {
@@ -1212,6 +1223,31 @@ impl Tab {
             return;
         };
         match search::step_match(matches, self.filter_rows(), self.cursor_file_row(), forward) {
+            Some(row) => self.select_file_row(row),
+            None => self.message = Some("No matches".to_string()),
+        }
+    }
+
+    /// Moves to a new search's first match: the nearest one past the selected
+    /// row, or past the edge of the screen if that row is out of sight or none
+    /// is selected. With none that way, it's the nearest the other way, so a
+    /// search from the end of a log finds its newest match, not its oldest.
+    fn show_first_match(&mut self, forward: bool) {
+        let Some(matches) = self.find.as_ref().and_then(Matches::rows) else {
+            return;
+        };
+        let Some(rows) = self.rows() else { return };
+        let on_screen = self.view.visible_rows();
+        let selected = self.view.cursor().filter(|row| on_screen.contains(row));
+        let from = match (selected, forward) {
+            (Some(row), true) => rows.file_row(row) + 1,
+            (Some(row), false) => rows.file_row(row),
+            (None, true) if !on_screen.is_empty() => rows.file_row(on_screen.start),
+            (None, false) if !on_screen.is_empty() => rows.file_row(on_screen.end - 1) + 1,
+            (None, _) => 0,
+        };
+        drop(rows);
+        match search::nearest_match(matches, self.filter_rows(), from, forward) {
             Some(row) => self.select_file_row(row),
             None => self.message = Some("No matches".to_string()),
         }

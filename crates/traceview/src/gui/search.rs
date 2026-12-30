@@ -347,6 +347,27 @@ pub fn step_match(
         .map(|row| row as usize)
 }
 
+/// The match nearest a place in the log, keeping to rows the filter shows.
+/// `from` is the first row (a file row) that counts as after it. The nearest
+/// match the other way is used if there's none this way. Returns a file row.
+pub fn nearest_match(
+    matches: &[u32],
+    filter: Option<&[u32]>,
+    from: usize,
+    forward: bool,
+) -> Option<usize> {
+    let visible = |row: &&u32| filter.is_none_or(|filter| filter.binary_search(row).is_ok());
+    let (before, after) = matches.split_at(matches.partition_point(|row| (*row as usize) < from));
+    let above = || before.iter().rev().find(visible);
+    let below = || after.iter().find(visible);
+    let found = if forward {
+        below().or_else(above)
+    } else {
+        above().or_else(below)
+    };
+    found.map(|row| *row as usize)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -440,6 +461,19 @@ mod tests {
         assert_eq!(step_match(&matches, None, None, true), Some(3));
         assert_eq!(step_match(&matches, None, Some(5), true), Some(10));
         assert_eq!(step_match(&[], None, Some(5), true), None);
+    }
+
+    #[test]
+    fn a_new_search_takes_the_nearest_match() {
+        let matches = [3u32, 10, 20];
+        assert_eq!(nearest_match(&matches, None, 10, true), Some(10));
+        assert_eq!(nearest_match(&matches, None, 11, true), Some(20));
+        assert_eq!(nearest_match(&matches, None, 21, true), Some(20));
+        assert_eq!(nearest_match(&matches, None, 10, false), Some(3));
+        assert_eq!(nearest_match(&matches, None, 3, false), Some(3));
+        assert_eq!(nearest_match(&matches, Some(&[3, 10]), 15, true), Some(10));
+        assert_eq!(nearest_match(&matches, Some(&[7]), 0, true), None);
+        assert_eq!(nearest_match(&[], None, 5, true), None);
     }
 
     #[test]
