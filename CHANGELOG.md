@@ -7,6 +7,7 @@ Each release's changes, newest first. Versions follow [Semantic Versioning](http
 **Viewer and command line**
 
 - Crash dumps (`.dmp`), such as the ones Windows Error Reporting saves in `%LOCALAPPDATA%\CrashDumps`, open as a short summary: the program and process, the exception with the module and offset it happened at, the Windows build, and each loaded module with its version. Error Lookup and summaries explain the exception's code. Only those parts of the dump are read, never the program's memory. There are no function names or stacks, and blue-screen dumps can't be read yet. Open one from File > Open, by dropping it on the window, or with `traceview query <dump>`.
+- Logs opened from Explorer or a shell open as tabs in the TraceView window you already have, rather than each in a window of its own. Opening several at once shares one window too. Tools > Open logs as tabs in one window turns this off. Starting TraceView without a log still opens a new window, and a window running as administrator is kept apart from one that isn't.
 - Find starts from what's on screen. A new search goes to the nearest match below, or the nearest above if there's none below, so searching from the end of a log finds its newest match rather than jumping back to its first. F3 and Shift+F3 still step through every match.
 - A log with a filter, or with rows hidden as noise, no longer sometimes jumps to its top as it opens or filters. It happened when the mouse moved at the wrong moment.
 - Indexes of logs of 64 MB or more are rebuilt once, the next time each is opened.

@@ -140,11 +140,26 @@ fn window_options() -> WindowOptions {
     }
 }
 
+/// Whether a log opens in the window already open, as the settings say. A
+/// missing or broken settings file means it does.
+fn opens_in_tabs() -> bool {
+    settings::read_saved().map_or(true, |saved| saved.open_in_tabs)
+}
+
+/// Opens the window, or hands the path to one that's already open.
 pub fn run(path: Option<PathBuf>) -> ExitCode {
     if prepare_console_for_gui() == ConsoleOutcome::Relaunched {
         return ExitCode::SUCCESS;
     }
-    let result = tv_platform::run(&window_options(), |context| {
+    // Held until this window is ready, so logs opened together share it.
+    let mut turn = None;
+    if let Some(path) = path.as_deref().filter(|_| opens_in_tabs()) {
+        turn = Some(tv_platform::Turn::wait());
+        if tv_platform::open_in_running_window(path) {
+            return ExitCode::SUCCESS;
+        }
+    }
+    let result = tv_platform::run(&window_options(), turn, |context| {
         app::App::create(context, path, None).map(|app| Box::new(app) as _)
     });
     match result {
@@ -175,7 +190,7 @@ pub fn run_bench(args: &[String]) -> ExitCode {
     };
     let path = options.log.clone();
     let report = options.report.clone();
-    let result = tv_platform::run(&window, |context| {
+    let result = tv_platform::run(&window, None, |context| {
         app::App::create(context, path, Some(options)).map(|app| Box::new(app) as _)
     });
     match result {

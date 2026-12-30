@@ -75,6 +75,9 @@ pub struct Settings {
     /// Checks GitHub once a day for a newer version, and installs it over
     /// the copy `traceview setup` installed.
     pub check_for_updates: bool,
+    /// Opens a log in a tab of the window already open, rather than in a
+    /// window of its own.
+    pub open_in_tabs: bool,
     /// Searches run in the filter box, which its history list offers again.
     pub filter_history: SearchHistory,
     /// Searches run in the find box.
@@ -267,6 +270,7 @@ impl Default for Settings {
             formats: Vec::new(),
             layouts: Vec::new(),
             check_for_updates: true,
+            open_in_tabs: true,
             filter_history: SearchHistory::default(),
             find_history: SearchHistory::default(),
             noise: BTreeMap::new(),

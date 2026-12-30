@@ -6,6 +6,7 @@ mod console;
 mod drives;
 pub mod events;
 mod file_types;
+mod handoff;
 mod input;
 pub mod metrics;
 mod notify;
@@ -22,6 +23,7 @@ pub use file_types::{
     open_default_apps, register_file_types, registered_file_types, unregister_file_types,
     FileTypes, FILE_TYPES,
 };
+pub use handoff::{open_in_running_window, Turn};
 pub use shell::{clipboard_text, open_web_page, show_error, show_folder};
 pub use user_path::UserPath;
 pub use window::{run, Command, Commands, Cursor, Handler, WindowContext, WindowOptions};

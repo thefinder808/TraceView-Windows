@@ -11,10 +11,12 @@ $workDir = Join-Path $root 'spike-output\gui-check'
 Remove-Item $workDir -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $workDir | Out-Null
 # A portable copy, with settings of its own beside it, so the checks never
-# change the real settings in %APPDATA%, such as the recent logs.
+# change the real settings in %APPDATA%, such as the recent logs. Each launch
+# gets a window of its own, so none is handed to a TraceView already open.
 $exe = Join-Path $workDir 'traceview.exe'
 Copy-Item $built $exe
-New-Item -ItemType File (Join-Path $workDir 'traceview.toml') | Out-Null
+$settings = Join-Path $workDir 'traceview.toml'
+"open_in_tabs = false`r`n" | Set-Content $settings -Encoding ascii -NoNewline
 
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 Add-Type -TypeDefinition @'
@@ -227,7 +229,7 @@ $named = { param($type) Find-All $element $type | ForEach-Object { $_.Current.Na
 $ready = Wait-Until 10 { & $named ([System.Windows.Automation.ControlType]::Button) | Where-Object { $_ -match '^All, ' } }
 Check 'the chips show before the edit' ($null -ne $ready) "$ready"
 $watch = [Diagnostics.Stopwatch]::StartNew()
-"theme = `"Dark`"`r`nchips = false`r`n" | Set-Content (Join-Path $workDir 'traceview.toml') -Encoding ascii -NoNewline
+"theme = `"Dark`"`r`nchips = false`r`nopen_in_tabs = false`r`n" | Set-Content (Join-Path $workDir 'traceview.toml') -Encoding ascii -NoNewline
 $all = [System.Windows.Automation.Condition]::TrueCondition
 $reloaded = Wait-Until 5 {
     $element.FindAll([System.Windows.Automation.TreeScope]::Descendants, $all) |
@@ -238,6 +240,30 @@ Check 'a settings file edited by hand is loaded' ($null -ne $reloaded) ("{0:N0} 
 $gone = Wait-Until 5 { -not (& $named ([System.Windows.Automation.ControlType]::Button) | Where-Object { $_ -match '^All, ' }) }
 Check 'and takes effect' $gone 'the chips it turned off are gone'
 Stop-App $process | Out-Null
+
+'--- opening logs as tabs'
+if (@(Get-Process traceview -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero }).Count -gt 0) {
+    '      skipped, as another TraceView window is open and would take the logs'
+} else {
+    'open_in_tabs = true' | Set-Content $settings -Encoding ascii
+    $second = Join-Path $workDir 'second.log'
+    Copy-Item $tail $second
+    # Started together, as Explorer does for several logs, they share a window.
+    $started = @($tail, $second | ForEach-Object { Start-Process $exe -ArgumentList "`"$_`"" -PassThru })
+    $one = Wait-Until 10 { @($started | Where-Object { -not $_.HasExited }).Count -eq 1 }
+    Check 'logs opened together share one window' ($null -ne $one -and $one)
+    $process = $started | Where-Object { -not $_.HasExited } | Select-Object -First 1
+    if ($process) {
+        $element = Get-Element (Get-MainWindow $process)
+        $tabs = Wait-Until 10 {
+            $names = Find-All $element ([System.Windows.Automation.ControlType]::TabItem) | ForEach-Object { $_.Current.Name }
+            if (($names -match 'live\.log') -and ($names -match 'second\.log')) { $names -join ', ' }
+        }
+        Check 'each log has a tab' ($null -ne $tabs) "$tabs"
+        Stop-App $process | Out-Null
+    }
+    'open_in_tabs = false' | Set-Content $settings -Encoding ascii
+}
 
 '--- starting from a shell'
 $marker = Join-Path $workDir 'shell-returned.txt'
