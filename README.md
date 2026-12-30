@@ -103,6 +103,7 @@ Every shortcut here can be changed, and any command can be given one, in Tools >
 - **Logs TraceView doesn't know** can be taught to it in Tools > Log formats, with a regex whose named groups say where the time, level, component, thread, source and message are.
 - **Layouts:** View > Layout: CMTrace hides everything but the grid and details pane, and Layout: Everything shows every pane. View > Save layout as... names the panes you have open, to switch back to later.
 - **Themes:** View > Edit theme changes any color of the theme in use, with the window recoloring as you type. Editing a built-in theme makes a copy, saved as a small file in the `themes` folder. Copy a file into that folder to share a theme.
+- **Tabs or windows:** a log opened from Explorer or a shell opens as a tab in the window you already have. To give each its own window, uncheck Tools > Open logs as tabs in one window. Starting TraceView from the Start menu always opens a new window. A window running as administrator and one that isn't never share logs, as they may not reach the same drives.
 - **Double-clicking `.log` files:** [Installing](#installing) offers TraceView for `.log`, `.lo_` and `.evtx` files and opens Windows' Default apps page to choose it. Tools > Use TraceView for .log files... does just that part, for the installed copy if there is one.
 
 ## Settings and portable copies

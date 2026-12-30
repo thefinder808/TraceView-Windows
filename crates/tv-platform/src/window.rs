@@ -3,6 +3,7 @@
 //! nothing that pumps messages, like a modal dialog, happens while the app's state
 //! is borrowed, so re-entrant window messages can't conflict with it.
 
+use crate::handoff::{self, Turn};
 use crate::{file_types, input, notify, shell, Waker};
 use accesskit::{ActionHandler, ActionRequest, ActivationHandler, TreeUpdate};
 use accesskit_windows::Adapter;
@@ -42,6 +43,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const WM_WAKE: u32 = WM_APP + 1;
+/// Another TraceView handed this window paths, which wait in its state.
+const WM_HANDED: u32 = WM_APP + 3;
+pub(crate) const CLASS_NAME: PCWSTR = w!("TraceViewWindow");
 /// The message UIPI uses to ask a window whether a file drop is allowed.
 const WM_COPYGLOBALDATA: u32 = 0x0049;
 
@@ -232,6 +236,8 @@ struct State {
     cursor: Cell<Cursor>,
     /// Whether an alert put an icon in the notification area.
     tray_icon: Cell<bool>,
+    /// Paths another TraceView handed over, to open.
+    handed: RefCell<Vec<PathBuf>>,
 }
 
 /// Runs on UI Automation's threads, so it only queues requests for the UI thread.
@@ -710,6 +716,31 @@ unsafe extern "system" fn window_proc(
             state.with_handler(|handler, commands| handler.files_chosen(paths, commands));
             return LRESULT(0);
         }
+        // The process that sent a path waits for the answer, so it's opened
+        // from a message of its own.
+        WM_COPYDATA => {
+            // SAFETY: this is that message's own lparam.
+            let path = unsafe { handoff::path_from(lparam) };
+            // An error means the handler is running, so there is one.
+            let ready = state
+                .handler
+                .try_borrow()
+                .map_or(true, |slot| slot.is_some());
+            if let Some(path) = path.filter(|_| ready) {
+                state.handed.borrow_mut().push(path);
+                // SAFETY: the handle is this window's.
+                let _ = unsafe { PostMessageW(Some(hwnd), WM_HANDED, WPARAM(0), LPARAM(0)) };
+                return LRESULT(handoff::TAKEN);
+            }
+        }
+        WM_HANDED => {
+            let paths = state.handed.take();
+            if !paths.is_empty() {
+                notify::bring_to_front(hwnd);
+                state.with_handler(|handler, commands| handler.files_chosen(paths, commands));
+            }
+            return LRESULT(0);
+        }
         WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
             let (dark, contrast) = (shell::system_is_dark(), shell::contrast_colors());
             state.with_handler(|handler, commands| {
@@ -772,13 +803,14 @@ fn allow_drops_when_elevated(hwnd: HWND) {
 
 /// Opens the window and runs until it closes. `make_handler` runs once the window
 /// exists but before it's shown, so the first thing a person sees is a real frame.
+/// `turn` ends once the window can be handed logs.
 pub fn run(
     options: &WindowOptions,
+    turn: Option<Turn>,
     make_handler: impl FnOnce(WindowContext) -> std::result::Result<Box<dyn Handler>, String>,
 ) -> Result<()> {
     // SAFETY: first COM use on this thread. The dialogs need this apartment type.
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
-    let class_name = w!("TraceViewWindow");
     // SAFETY: registers a class with static strings and a valid window procedure.
     let instance = unsafe {
         let instance = GetModuleHandleW(None)?;
@@ -787,7 +819,7 @@ pub fn run(
             style: CS_DBLCLKS,
             lpfnWndProc: Some(window_proc),
             hInstance: instance.into(),
-            lpszClassName: class_name,
+            lpszClassName: CLASS_NAME,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             // The EXE's own icon, resource 1, if it has one. Windows picks the
             // title bar's smaller size from the same resource.
@@ -815,6 +847,7 @@ pub fn run(
         ime_position: Cell::new(Point::default()),
         cursor: Cell::new(Cursor::Arrow),
         tray_icon: Cell::new(false),
+        handed: RefCell::default(),
     });
     let state_pointer: *const State = &raw const *state;
 
@@ -822,7 +855,7 @@ pub fn run(
     let hwnd = unsafe {
         CreateWindowExW(
             WS_EX_ACCEPTFILES,
-            class_name,
+            CLASS_NAME,
             &HSTRING::from(options.title.as_str()),
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
@@ -905,6 +938,7 @@ pub fn run(
     });
     // SAFETY: the handle is live.
     let _ = unsafe { ShowWindow(hwnd, SW_SHOW) };
+    drop(turn);
 
     let mut message = MSG::default();
     // SAFETY: the message struct is a local. GetMessageW sleeps until there's

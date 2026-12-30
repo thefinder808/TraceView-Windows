@@ -203,6 +203,7 @@ pub fn commands() -> Vec<(u32, String, &'static str)> {
         (command::WHATS_NEW, "whats_new", ""),
         (command::CHECK_UPDATES, "check_for_updates", ""),
         (command::AUTO_UPDATES, "automatic_updates", ""),
+        (command::OPEN_IN_TABS, "open_in_tabs", ""),
         (command::ABOUT, "about", ""),
     ]
     .into_iter()

@@ -185,6 +185,7 @@ pub mod command {
     /// every row starting that way.
     pub const HIDE_STARTING: u32 = 98;
     /// Themes from files, in the order they load, from this number on.
+    pub const OPEN_IN_TABS: u32 = 99;
     pub const FILE_THEMES: u32 = 100;
     /// Layouts, the built-in ones first, from this number on.
     pub const LAYOUTS: u32 = 200;
@@ -1786,6 +1787,10 @@ impl Workspace {
                         item("Stop using TraceView for .log files", command::STOP_FOR_LOGS),
                         self.file_types.is_some(),
                     ),
+                    checked(
+                        item("Open logs as tabs in one window", command::OPEN_IN_TABS),
+                        self.settings.open_in_tabs,
+                    ),
                     MenuItem::Separator,
                     item("Set up for AI agents...", command::SET_UP_AGENTS),
                     item(
@@ -2194,6 +2199,18 @@ impl Workspace {
                     self.settings.check_for_updates = !self.settings.check_for_updates;
                     self.save_settings();
                 }
+            }
+            command::OPEN_IN_TABS => {
+                self.settings.open_in_tabs = !self.settings.open_in_tabs;
+                self.save_settings();
+                self.notice = Some(
+                    if self.settings.open_in_tabs {
+                        "Logs opened from Explorer or a shell now open as tabs here"
+                    } else {
+                        "Logs opened from Explorer or a shell now open in windows of their own"
+                    }
+                    .to_string(),
+                );
             }
             command::WHATS_NEW => {
                 let version = self
@@ -7661,6 +7678,17 @@ mod tests {
         workspace.run_command(command::CLOSE_TAB, &mut commands);
         assert!(workspace.tabs.is_empty());
         assert_eq!(event_copies(), before, "its copy goes when it closes");
+    }
+
+    #[test]
+    fn tools_chooses_between_tabs_and_windows() {
+        let mut workspace = workspace();
+        assert!(workspace.settings.open_in_tabs, "tabs unless turned off");
+        workspace.run_command(command::OPEN_IN_TABS, &mut Commands::default());
+        assert!(!workspace.settings.open_in_tabs);
+        assert!(workspace.status().contains("windows of their own"));
+        workspace.run_command(command::OPEN_IN_TABS, &mut Commands::default());
+        assert!(workspace.settings.open_in_tabs);
     }
 
     #[test]
