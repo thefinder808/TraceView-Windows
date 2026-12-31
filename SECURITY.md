@@ -16,10 +16,11 @@ TraceView reads files that anyone able to write to them controls, so these matte
 - **The command line's JSON** carrying log text that could be mistaken for something other than data. It's marked as untrusted.
 - **The signed release:** anything that would let someone else's code be signed as TraceView, or a release that doesn't match its checksums.
 - **Updates:** anything that would get something installed that isn't a newer TraceView signed by the same publisher as the copy running, or make a check send more than this PC's address and TraceView's version.
+- **The launcher,** `tracevieww.exe`, starting anything but the `traceview.exe` in its own folder, or passing it anything but the command line it was given. It doesn't check that file's signature, as whoever could swap it could as easily change what the shortcut opens.
 
 ## Checking a download
 
-Every release EXE is signed by *Nathaniel Graham* through Microsoft's Artifact Signing, and timestamped. Properties > Digital Signatures shows it. Each release also lists the SHA-256 of its zips, and from 0.13 its EXEs, in `SHA256SUMS.txt`. An EXE that isn't signed, or is signed by anyone else, didn't come from here.
+Every release EXE is signed by *Nathaniel Graham* through Microsoft's Artifact Signing, and timestamped. Properties > Digital Signatures shows it. Each release also lists the SHA-256 of its zips, and from 0.13 its EXEs, in `SHA256SUMS.txt`. The launcher that installing writes beside the installed copy, `tracevieww.exe`, is signed the same way, and comes out of the signed `traceview.exe`. An EXE that isn't signed, or is signed by anyone else, didn't come from here.
 
 ## How updates are checked
 

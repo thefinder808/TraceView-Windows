@@ -1,0 +1,11 @@
+[package]
+name = "tracevieww"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tv-platform = { path = "../tv-platform" }
+
+[build-dependencies]
+winresource = "0.1.34"

@@ -1,8 +1,9 @@
 # Launches the real EXE and checks it from outside, the way Windows and a screen
 # reader see it. Exits non-zero if anything fails.
 #
-# Needs a built release EXE and a 5 GiB log (see check-perf.ps1). A probe window
-# opens and closes several times while it runs.
+# Needs release builds of traceview.exe and its launcher, tracevieww.exe
+# (cargo build --release -p traceview -p tracevieww), and a 5 GiB log (see
+# check-perf.ps1). A probe window opens and closes several times while it runs.
 
 $root = Split-Path $PSScriptRoot -Parent
 $built = Join-Path $root 'target\release\traceview.exe'
@@ -281,6 +282,38 @@ $opened = Wait-Until 10 {
 }
 Check 'the window still opens' ($null -ne $opened)
 if ($opened) { Stop-App ($opened | Select-Object -First 1) | Out-Null }
+
+'--- through the launcher'
+# tracevieww.exe is what the Start menu and Explorer open: it starts the
+# traceview.exe beside it with no console, on any version of Windows.
+$builtLauncher = Join-Path $root 'target\release\tracevieww.exe'
+if (-not (Test-Path $builtLauncher)) {
+    Check 'the launcher is built' $false 'run: cargo build --release -p tracevieww'
+} else {
+    Copy-Item $builtLauncher $workDir
+    $spaced = Join-Path $workDir 'through the launcher.log'
+    Copy-Item $tail $spaced
+    $before = @(Get-Process traceview -ErrorAction SilentlyContinue | ForEach-Object Id)
+    $launcher = Start-Process (Join-Path $workDir 'tracevieww.exe') -ArgumentList "`"$spaced`"" -PassThru
+    Check 'the launcher ends at once' ($launcher.WaitForExit(5000))
+    $opened = Wait-Until 10 {
+        Get-Process traceview -ErrorAction SilentlyContinue |
+            Where-Object { $before -notcontains $_.Id -and $_.MainWindowHandle -ne [IntPtr]::Zero } |
+            Select-Object -First 1
+    }
+    Check 'it opens the viewer beside it' ($null -ne $opened -and $opened.Path -eq $exe)
+    if ($opened) {
+        $conhost = Get-CimInstance Win32_Process -Filter "ParentProcessId=$($opened.Id) AND Name='conhost.exe'"
+        Check 'with no console host' (-not $conhost)
+        $element = Get-Element $opened.MainWindowHandle
+        $tab = Wait-Until 10 {
+            Find-All $element ([System.Windows.Automation.ControlType]::TabItem) |
+                ForEach-Object { $_.Current.Name } | Where-Object { $_ -match 'through the launcher\.log' }
+        }
+        Check 'and passes on the log it was given' ($null -ne $tab) "$tab"
+        Stop-App $opened | Out-Null
+    }
+}
 
 '--- command line, through a pipe and with no console'
 $info = New-Object Diagnostics.ProcessStartInfo $exe

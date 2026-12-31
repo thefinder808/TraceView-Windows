@@ -1055,7 +1055,8 @@ pub struct Workspace {
     /// The tab, file and row of the last alert, to come back to when its
     /// notification is chosen.
     last_alert: Option<(Vec<PathBuf>, usize, usize)>,
-    /// The EXE this Windows user has registered to open `.log` files, if any.
+    /// The copy of TraceView this Windows user has registered to open `.log`
+    /// files, if any, whether they open it directly or through its launcher.
     pub file_types: Option<PathBuf>,
     /// The Windows contrast theme, as a theme, while one is on.
     pub contrast: Option<&'static Theme>,
@@ -1128,14 +1129,15 @@ fn enabled(mut item: MenuItem, is_enabled: bool) -> MenuItem {
     item
 }
 
-/// The copy to open files with: the installed one if there is one, so it
-/// keeps working as updates replace it, and otherwise this one.
+/// What to open files with: the installed copy if there is one, so it keeps
+/// working as updates replace it, and otherwise this one. Either is opened
+/// through its launcher, if it has one, so no console window shows.
 fn copy_for_files() -> PathBuf {
     let this = std::env::current_exe().unwrap_or_default();
-    match setup::Places::current() {
+    setup::opener_of(&match setup::Places::current() {
         Ok(places) if places.installed_exe().is_file() => places.installed_exe(),
         _ => this,
-    }
+    })
 }
 
 /// Text that starts with a capital letter and ends with a full stop.
@@ -3450,7 +3452,8 @@ impl Workspace {
     }
 
     /// Whether `.log` files are registered to open with some other copy of
-    /// TraceView, as when a portable one was moved.
+    /// TraceView, as when a portable one was moved. `file_types` is the copy
+    /// they open, whether or not that's through its launcher.
     fn registered_elsewhere(&self) -> bool {
         let here = std::env::current_exe().ok();
         match (&self.file_types, here) {
@@ -3497,7 +3500,9 @@ impl Workspace {
                 if plan.is_done() {
                     // Default apps still opens, where it's made the default.
                     commands.push(show(plan.describe()));
-                    commands.push(Command::SetFileTypes(Some(places.installed_exe())));
+                    commands.push(Command::SetFileTypes(Some(setup::opener_of(
+                        &places.installed_exe(),
+                    ))));
                 } else {
                     commands.push(Command::Confirm {
                         title: "Install TraceView".to_string(),
@@ -3515,7 +3520,9 @@ impl Workspace {
                             text: report,
                         });
                         // Opens Default apps once the report is read.
-                        commands.push(Command::SetFileTypes(Some(places.installed_exe())));
+                        commands.push(Command::SetFileTypes(Some(setup::opener_of(
+                            &places.installed_exe(),
+                        ))));
                     }
                     Err(error) => commands.push(show(error)),
                 }
@@ -3550,7 +3557,7 @@ impl Workspace {
             }
             command::REMOVE_AGENT_SETUP_CONFIRMED => {
                 let done = setup::removal(&places, &exe).apply(&places);
-                self.file_types = places.file_types.registered();
+                self.file_types = places.file_types.registered().map(setup::viewer_of);
                 commands.push(show(done.unwrap_or_else(|error| error)));
             }
             _ => {}
@@ -3562,7 +3569,7 @@ impl Workspace {
         let types = setup::file_types_text();
         self.notice = Some(match outcome {
             Ok(Some(path)) => {
-                self.file_types = Some(path);
+                self.file_types = Some(setup::viewer_of(path));
                 format!("TraceView can open {types} files. To make it their default, pick it on the Default apps page that opened")
             }
             Ok(None) => {
@@ -7646,6 +7653,12 @@ mod tests {
         assert_eq!(
             tools_item(&workspace, command::USE_FOR_LOGS).0,
             "Use this copy for .log files..."
+        );
+        // A registration that names a copy's launcher is that copy's.
+        workspace.file_types_changed(Ok(Some(PathBuf::from(r"D:\Old\tracevieww.exe"))));
+        assert_eq!(
+            workspace.file_types,
+            Some(PathBuf::from(r"D:\Old\traceview.exe"))
         );
         workspace.file_types_changed(Err("Access is denied".to_string()));
         assert!(workspace.status().contains("Couldn't change what opens"));

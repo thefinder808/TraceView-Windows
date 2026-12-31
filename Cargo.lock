@@ -767,6 +767,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tracevieww"
+version = "0.21.0"
+dependencies = [
+ "tv-platform",
+ "winresource",
+]
+
+[[package]]
 name = "tv-engine"
 version = "0.21.0"
 dependencies = [
