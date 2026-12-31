@@ -3,6 +3,8 @@ name: Release
 # Pushing a tag like v0.9.0 tests and builds TraceView for x64 and ARM64,
 # then, once the owner approves the release environment, signs both EXEs
 # with Azure Artifact Signing and publishes the GitHub release as the latest.
+# Each EXE carries its launcher, tracevieww.exe, inside it, so the launchers
+# are signed first, put in, and then each EXE is signed.
 # How to set up the signing side is in docs/RELEASING.md.
 on:
   push:
@@ -73,6 +75,36 @@ jobs:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           allow-no-subscriptions: true
+      - name: Sign the launchers
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ secrets.TRUSTED_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.TRUSTED_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.TRUSTED_SIGNING_PROFILE }}
+          files: |
+            ${{ github.workspace }}\dist\x64\tracevieww.exe
+            ${{ github.workspace }}\dist\arm64\tracevieww.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          description: TraceView
+          # Only the Azure sign-in above, so nothing else is tried first.
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+      - name: Put each signed launcher inside its EXE
+        # Before the EXEs are signed, as changing a signed EXE breaks its
+        # signature. It stops if a launcher isn't signed and timestamped.
+        env:
+          TAG: ${{ github.ref_name }}
+        run: pwsh -File scripts/build-release.ps1 -EmbedOnly -RequireSigned -Tag $env:TAG
       - name: Sign the EXEs
         uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
         with:
