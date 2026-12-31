@@ -66,18 +66,26 @@ pub fn offers(name: &str) -> Vec<(String, String, Offer)> {
         })
         .collect();
     let sets = LOG_SETS.iter().enumerate().map(|(index, (set, logs))| {
-        let detail = format!("{}, each in a tab", logs.join(", "));
+        let detail = if *set == "office" {
+            format!("the newest {MOST_UPDATE_LOGS} Microsoft 365 Apps update logs, each in a tab")
+        } else {
+            format!("{}, each in a tab", logs.join(", "))
+        };
         (format!("{set} logs"), detail, Offer::Set(index))
     });
     offers.splice(1..1, sets);
     offers
 }
 
+/// Click-to-Run writes a log for each run, so only the newest are opened.
+const MOST_UPDATE_LOGS: usize = 5;
+
 /// Where a set's logs can be on the system drive, the likeliest first.
 fn set_folders(set: &str) -> &'static [&'static str] {
     match set {
         "intune" => &[r"ProgramData\Microsoft\IntuneManagementExtension\Logs"],
         "updates" => &[r"Windows\CCM\Logs", r"Windows\SoftwareDistribution"],
+        "office" => &[r"Windows\Temp"],
         "osd" => &[
             r"_SMSTaskSequence\Logs\Smstslog",
             r"Windows\CCM\Logs\SMSTSLog",
@@ -94,6 +102,16 @@ fn find_set(drive: &Path, set: usize) -> io::Result<(Vec<PathBuf>, Vec<&'static 
     // Asked first, so a computer that can't be reached is waited for once, and
     // says why.
     std::fs::metadata(drive)?;
+    if set == "office" {
+        // Named after the PC and time, so they're found by listing.
+        let folder = drive.join(set_folders(set)[0]);
+        let logs = places::logs_in_where(&folder, |path| {
+            path.file_name()
+                .is_some_and(|name| places::is_click_to_run(&name.to_string_lossy()))
+        })?;
+        let newest = logs.into_iter().take(MOST_UPDATE_LOGS);
+        return Ok((newest.map(|log| log.path).collect(), Vec::new()));
+    }
     let (mut found, mut missing) = (Vec::new(), Vec::new());
     for log in logs {
         let path = set_folders(set)
@@ -277,6 +295,20 @@ mod tests {
         );
         let notice = reached.notice.unwrap();
         assert!(notice.starts_with("Not on PC1: UpdatesDeployment, "));
+        let temp = drive.path().join(r"Windows\Temp");
+        std::fs::create_dir_all(&temp).unwrap();
+        std::fs::write(temp.join("MpSigStub.log"), "x").unwrap();
+        for minute in 10..17 {
+            std::fs::write(temp.join(format!("PC1-20261111-13{minute}.log")), "x").unwrap();
+        }
+        let office = reach_set("PC1", drive.path(), set_named("office"));
+        assert_eq!(office.paths.len(), MOST_UPDATE_LOGS);
+        assert!(office.paths.iter().all(|(path, _)| path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("PC1-")));
+        assert_eq!(office.notice, None);
         let none = reach_set("PC1", drive.path(), set_named("osd"));
         assert_eq!(none.paths, []);
         assert_eq!(none.notice.unwrap(), "PC1 has none of the osd logs");

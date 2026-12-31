@@ -619,9 +619,9 @@ pub fn local_now() -> Option<Stamp> {
     Zone::Local.from_utc(Stamp::from_seconds(u32::try_from(since_2000).ok()?))
 }
 
-/// The time a span back from `now` is, the span written as whole days,
-/// hours or minutes: `7d`, `12h` or `30m`.
-pub fn ago(text: &str, now: Stamp) -> Option<Stamp> {
+/// The seconds in a span written as whole days, hours or minutes: `7d`,
+/// `12h` or `30m`.
+pub fn span_seconds(text: &str) -> Option<u32> {
     let text = text.trim();
     let (count, unit) = text.split_at(text.len().checked_sub(1)?);
     let each: u32 = match unit {
@@ -633,7 +633,12 @@ pub fn ago(text: &str, now: Stamp) -> Option<Stamp> {
     if count.is_empty() || !count.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    let back = count.parse::<u32>().ok()?.checked_mul(each)?;
+    count.parse::<u32>().ok()?.checked_mul(each)
+}
+
+/// The time a span back from `now` is, the span as [`span_seconds`] reads it.
+pub fn ago(text: &str, now: Stamp) -> Option<Stamp> {
+    let back = span_seconds(text)?;
     Some(Stamp::from_seconds(now.seconds.checked_sub(back)?))
 }
 

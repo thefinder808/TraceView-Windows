@@ -55,7 +55,7 @@ const KEY_LOGS: [(&str, &[&str]); 8] = [
 
 /// Logs that go together for a kind of problem, for `--logs`
 /// and Open computer.
-pub const LOG_SETS: [(&str, &[&str]); 5] = [
+pub const LOG_SETS: [(&str, &[&str]); 6] = [
     (
         "updates",
         &[
@@ -96,7 +96,34 @@ pub const LOG_SETS: [(&str, &[&str]); 5] = [
         ],
     ),
     ("osd", &["smsts"]),
+    ("office", &[CLICK_TO_RUN]),
 ];
+
+/// What the logs of Click-to-Run, which installs and updates Microsoft 365
+/// Apps, are called together, as each is named after its PC and time.
+pub const CLICK_TO_RUN: &str = "OfficeClickToRun";
+
+/// Whether a file is named as Click-to-Run names its logs in `%WINDIR%\Temp`:
+/// `PC-1842-20261111-1324.log`, with a letter or two after it for more in the
+/// same minute, or starting with the name of a Click-to-Run program.
+pub fn is_click_to_run(file_name: &str) -> bool {
+    let Some(stem) = strip_suffix_ignoring_case(file_name, ".log") else {
+        return false;
+    };
+    let lower = stem.to_ascii_lowercase();
+    if lower.starts_with("officeclicktorun") || lower.starts_with("officec2rclient") {
+        return true;
+    }
+    let trimmed = stem.trim_end_matches(|c: char| c.is_ascii_lowercase());
+    let stamp = "-dddddddd-dddd";
+    stem.len() - trimmed.len() <= 2
+        && trimmed
+            .len()
+            .checked_sub(stamp.len())
+            .filter(|start| *start > 0)
+            .and_then(|start| trimmed.get(start..))
+            .is_some_and(|end| shaped_like(end, stamp))
+}
 
 /// The usual log folders on another PC's system drive, by the names this PC's
 /// have in [`known_places`].
@@ -342,6 +369,30 @@ mod tests {
             }
             assert!(started.elapsed() < Duration::from_secs(5), "never finished");
             std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn click_to_run_logs_are_known_by_their_pc_and_time() {
+        for name in [
+            "PC1-20261111-1324.log",
+            "PC-1842-20261111-1324.LOG",
+            "PC1-20261111-1324a.log",
+            "OfficeClickToRun.exe_streamserver(20261111132409).log",
+            "OfficeC2RClient.log",
+        ] {
+            assert!(is_click_to_run(name), "{name}");
+        }
+        for name in [
+            "AppEnforce-20261111-132456.log",
+            "-20261111-1324.log",
+            "PC1-20261111-1324abc.log",
+            "PC1-20261111-1324.txt",
+            "é-2026111-1324.log",
+            "WUAHandler.log",
+            ".log",
+        ] {
+            assert!(!is_click_to_run(name), "{name}");
         }
     }
 
