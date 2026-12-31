@@ -149,9 +149,9 @@ Windows 11 24H2 added a [console allocation policy](https://learn.microsoft.com/
 1. Build as a console program with `consoleAllocationPolicy` set to `detached`.
 2. Subcommands (`query`, `summarize`, later `mcp`) behave as normal console programs, and shells wait for them.
 3. With no subcommand, or just a file path, the app starts the GUI. If that came from a shell, it relaunches itself detached and returns at once, so the shell doesn't sit waiting until the window closes.
-4. Older Windows ignores the setting and shows a console window briefly. There the app closes it as early as it can. Server 2022 and earlier, and Windows 10, are in this group, so this flash needs measuring on those systems.
+4. Older Windows ignores the setting and shows a console window briefly. There the app closes it as early as it can. Server 2022 and earlier, Windows 10, and Windows 11 before 24H2 are in this group.
 
-If the flash is too visible, the fallback is a small `traceview-cli.exe` beside the main EXE, which works everywhere but gives up pure single-file use for the CLI. The GUI would still be one file.
+The flash turned out to be too visible: the owner reported it on 2026-12-31. The fallback first planned was a small `traceview-cli.exe` beside a windowed main EXE. That was dropped, because it would move the command line to another file, and PowerShell doesn't wait for a windowed program or read its exit code and output, so anything still calling the old name there would fail without saying so. What was built keeps `traceview.exe` exactly as it is and adds a small windowed launcher, `tracevieww.exe`, which starts it with no console. Only the Start menu shortcut and the registered file types open the launcher, and a release carries it inside `traceview.exe`, so there's still one file to copy. [ARCHITECTURE.md](ARCHITECTURE.md) has the details, under The launcher.
 
 ## What must be proven first
 
@@ -159,7 +159,7 @@ These are the biggest unknowns, and each gets a small test before anything depen
 
 | Risk | Test | If it fails |
 |---|---|---|
-| Console flash on older Windows | Run the EXE on Windows 10 and Server 2022 VMs | Separate CLI EXE |
+| Console flash on older Windows | Run the EXE on Windows 10 and Server 2022 VMs | A windowed launcher, as it turned out, rather than the separate CLI EXE first planned |
 | AccessKit with a custom toolkit and virtual grid | Navigate a prototype grid with Narrator | Implement UI Automation directly |
 | IME input in a custom text field | Type Japanese and Chinese into a prototype through the Text Services Framework | Fall back to the older IMM32 messages, or a native `EDIT` control for input only |
 | WARP unavailable | Force device creation to fail | Fall back to the HWND software target |
@@ -188,7 +188,7 @@ The launch figure has no log open. A log with a cached index adds about 50-110 m
 | Risk | Result |
 |---|---|
 | One EXE on Windows 11 24H2+ | **Passed.** No console from Explorer, a shell returns in about 90 ms, and CLI pipes work |
-| Console flash on older Windows | **Not tested.** Needs a VM with Windows 10 or Server 2022 |
+| Console flash on older Windows | **Failed, and fixed with the launcher,** though still not run on a real older Windows. On Windows 11 26H2, with the manifest's setting made unreadable, as older Windows sees it, every start from Explorer opened a Windows Terminal window, which took the focus and closed about 45 ms later, and TraceView's own window came up about 230 ms later than usual. Through `tracevieww.exe` the same copy started no console host at all, its window was up about 70 ms after the launcher started, and a log opened that way reached the open window as a tab in about 30 ms |
 | AccessKit with a virtual grid | **Passed through UI Automation, with one change.** Its Windows adapter gives table rows no selection support, so the grid is exposed as a list. Names, focus and selection all read correctly. Nobody has tried it with Narrator yet |
 | IME in a custom text field | **Moved to milestone 3.** There's no text field until then, and testing needs an IME installed |
 | WARP unavailable | **Fallback logic tested,** by simulating the failure. Not yet seen on a machine that really lacks it |

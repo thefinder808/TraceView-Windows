@@ -42,15 +42,24 @@ Each [release](https://github.com/thefinder808/TraceView-Windows/releases) has a
 To install it, choose Install TraceView... on the start page, or Tools > Install TraceView..., or run `.\traceview.exe install` from the EXE's folder. It says what it will change and asks first. For your Windows account only, and with no administrator rights, it:
 
 - copies TraceView to `%LOCALAPPDATA%\Programs\TraceView`, where it keeps itself up to date;
+- puts `tracevieww.exe` beside it, a small launcher that the Start menu and Explorer open TraceView with, so no console window shows first. [Older Windows](#the-console-window-on-older-windows) says why;
 - adds it to the Start menu, so typing TraceView in Start opens it;
 - adds that folder to your PATH, so `traceview` works in new terminals;
 - lets it open `.log`, `.lo_` and `.evtx` files, then opens Windows' Default apps page at TraceView. Windows doesn't let a program make itself the default, so choose TraceView there for each kind of file it should open. Right-clicking a log, then Open with > Choose another app > TraceView > Always, does the same for one kind.
 
 Tools > Uninstall TraceView..., or `traceview setup --remove`, takes it all back.
 
+### The console window on older Windows
+
+`traceview.exe` is both the viewer and a command line, so that shells and AI agents can run it and wait for its answer. Windows 11 24H2, Windows Server 2025 and later let such a program start from Explorer with no console window. Windows 10, Windows Server 2022 and earlier, and Windows 11 before 24H2 open one anyway, which shows for a moment before TraceView closes it.
+
+The installed copy avoids that. The Start menu and Explorer open it through `tracevieww.exe`, which starts `traceview.exe` with no console. That launcher is inside `traceview.exe`, so there's still one file to download and copy, and installing writes it out. It does nothing else, and the command line never uses it: `traceview` in a terminal is still `traceview.exe`.
+
+A copy that isn't installed has no launcher, so double-clicking `traceview.exe` itself on those versions of Windows still shows the console for a moment, as does opening a log from Explorer with a copy that Tools > Use TraceView for .log files registered. Install it to stop that. A taskbar button pinned before TraceView had a launcher still opens `traceview.exe` itself: unpin it, open TraceView from Start, and pin it again.
+
 ## Updates
 
-The copy that installing, or setting up for AI agents, puts in `%LOCALAPPDATA%\Programs\TraceView` keeps itself up to date. Once a day, and when you choose Help > Check for updates, the viewer looks for a newer release on GitHub and installs it in the background. The new version starts the next time you open TraceView, and Help > What's new shows what changed. The first time it runs, from the viewer or the command line, it also brings up to date the skills that setting up for AI agents wrote, so agents learn what it can do once they restart.
+The copy that installing, or setting up for AI agents, puts in `%LOCALAPPDATA%\Programs\TraceView` keeps itself up to date. Once a day, and when you choose Help > Check for updates, the viewer looks for a newer release on GitHub and installs it in the background. The new version starts the next time you open TraceView, and Help > What's new shows what changed. The first time it runs, from the viewer or the command line, it also brings up to date the skills that setting up for AI agents wrote, so agents learn what it can do once they restart, and its launcher, `tracevieww.exe`. A copy installed before there was a launcher gets one then, and its Start menu shortcut and file types open it from then on, if they opened that copy before.
 
 A download is used only once it matches the release's `SHA256SUMS.txt`, Windows trusts its signature, it's signed by the same publisher as the copy that's running, and the version inside it is the one listed. Only a newer version is ever installed. The command line never checks, so a command an AI agent is running is never interrupted.
 
@@ -358,14 +367,14 @@ It only writes:
 - its settings and themes, in `%APPDATA%\TraceView` or beside a portable copy. Settings include the last 20 searches in the Filter and Find boxes and the ones you pinned, as plain text, so a portable copy carries them to other PCs. Clear history at the end of each box's list forgets the recent ones. They also include each kind of row you or an AI agent hid as noise, as its message with numbers, codes and IDs left out, which can still name a server or a user;
 - an index cache for logs of 64 MB or more, so they open faster the next time, in `%LOCALAPPDATA%\TraceView\indexes`. It holds row positions, levels and times, never log text, and is capped at 2 GiB;
 - registry entries under `HKEY_CURRENT_USER` that let it open `.log`, `.lo_` and `.evtx` files, only if you install it or choose Tools > Use TraceView for .log files;
-- a copy of itself in `%LOCALAPPDATA%\Programs\TraceView`, a Start menu shortcut in `%APPDATA%\Microsoft\Windows\Start Menu\Programs`, and that folder on your PATH, only if you install it or set it up for AI agents, which also writes a skill file for each AI agent found, and rewrites it when an update changes it. Updates replace that copy, keeping the one before beside it, as `traceview.exe.1.old`, until a later launch once it's no longer running;
+- a copy of itself in `%LOCALAPPDATA%\Programs\TraceView`, with its launcher, `tracevieww.exe`, beside it, a Start menu shortcut in `%APPDATA%\Microsoft\Windows\Start Menu\Programs`, and that folder on your PATH, only if you install it or set it up for AI agents, which also writes a skill file for each AI agent found, and rewrites it when an update changes it. Updates replace that copy, keeping the one before beside it, as `traceview.exe.1.old`, until a later launch once it's no longer running. The updated copy writes its launcher again, and points the shortcut and file types it made at it;
 - `%LOCALAPPDATA%\TraceView\update-checked`, an empty file whose time says when it last checked for updates;
 - nothing for watching a log, but Windows keeps the notifications it shows, with the matching row's text, in its notification history until they're cleared;
 - a temporary text copy of each event log it reads, and of each crash dump's summary, in `%TEMP%\TraceView`. The viewer deletes it when its tab closes. The command line deletes it as soon as it's open, which Windows finishes when the command ends. One left by a crash is cleared a day later.
 
 ## Removing it
 
-1. If you installed it, or set it up for AI agents, choose Tools > Uninstall TraceView..., or run `traceview setup --remove`. That deletes the installed copy, its Start menu shortcut, PATH entry and file types, and the skills it wrote.
+1. If you installed it, or set it up for AI agents, choose Tools > Uninstall TraceView..., or run `traceview setup --remove`. That deletes the installed copy and its launcher, its Start menu shortcut, PATH entry and file types, and the skills it wrote.
 2. If you used Tools > Use TraceView for .log files with a copy you didn't install, choose Tools > Stop using TraceView for .log files.
 3. Delete any `traceview.exe` you unzipped.
 4. Delete `%APPDATA%\TraceView` and `%LOCALAPPDATA%\TraceView`.
@@ -375,17 +384,19 @@ It only writes:
 Needs Rust and the Visual Studio C++ build tools, with the Windows SDK they include for its resource compiler.
 
 ```bash
-cargo build --release -p traceview
+cargo build --release -p traceview -p tracevieww
 ```
 
 ```bash
 cargo test --workspace
 ```
 
+That builds `traceview.exe` and, beside it, `tracevieww.exe`, the [launcher](#the-console-window-on-older-windows) that installing puts beside the installed copy. A release carries the launcher inside `traceview.exe` instead, which `scripts/build-release.ps1` does.
+
 For ARM64 PCs, CI builds a native EXE on every push, kept as the `traceview-arm64` artifact. To build it yourself, add Visual Studio's ARM64 C++ build tools, then:
 
 ```bash
-cargo build --release --target aarch64-pc-windows-msvc -p traceview
+cargo build --release --target aarch64-pc-windows-msvc -p traceview -p tracevieww
 ```
 
 The design is in [the GUI design](docs/GUI-DESIGN.md) and [the architecture](docs/ARCHITECTURE.md).

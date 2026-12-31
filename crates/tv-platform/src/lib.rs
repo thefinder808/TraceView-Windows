@@ -8,6 +8,7 @@ pub mod events;
 mod file_types;
 mod handoff;
 mod input;
+mod launch;
 pub mod metrics;
 mod notify;
 mod shell;
@@ -24,6 +25,7 @@ pub use file_types::{
     FileTypes, FILE_TYPES,
 };
 pub use handoff::{open_in_running_window, Turn};
+pub use launch::{embedded_launcher, start_viewer, APP_ID};
 pub use shell::{clipboard_text, open_web_page, show_error, show_folder};
 pub use user_path::UserPath;
 pub use window::{run, Command, Commands, Cursor, Handler, WindowContext, WindowOptions};

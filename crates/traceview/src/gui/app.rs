@@ -92,7 +92,8 @@ impl App {
         if use_saved {
             let (store, settings, problem) = Store::open(settings::location());
             workspace.use_settings(settings, store, problem);
-            workspace.file_types = tv_platform::registered_file_types();
+            workspace.file_types =
+                tv_platform::registered_file_types().map(crate::setup::viewer_of);
             workspace.start_update_checks();
             // A copy run from somewhere else, such as Downloads, offers to
             // install itself on the start page.

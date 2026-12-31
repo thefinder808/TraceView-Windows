@@ -8,11 +8,20 @@
 //! `%USERPROFILE%\.copilot\skills`. All follow the Agent Skills standard, so the
 //! same file serves each.
 //!
+//! Beside the copy goes `tracevieww.exe`, the launcher, which the Start menu
+//! shortcut and the file types open. `traceview.exe` is a console program, so
+//! Windows older than 11 24H2 shows a console window for a moment when
+//! Explorer starts it, and the launcher starts it without one. A release
+//! carries the launcher inside `traceview.exe`, so one copied EXE still
+//! installs both.
+//!
 //! Nothing here runs unless asked, by `traceview setup` or the Tools menu, and
 //! both say what will change first. No administrator rights are needed. The
 //! one exception keeps what setup did current: each time the installed copy
 //! runs, as after an update, it rewrites the skills setup wrote if their text
-//! has changed, so they describe what this version can do.
+//! has changed, so they describe what this version can do, and writes its
+//! launcher if that's missing or changed, pointing at it the shortcut and
+//! file types that setup pointed at the copy itself.
 //! Removing takes back both: a skill TraceView didn't write is left alone, as
 //! is anything else in the folders, and a Start menu shortcut is deleted only
 //! if it opens the installed copy.
@@ -39,6 +48,12 @@ const UNDO: &str =
     "To undo it, choose Tools > Uninstall TraceView, or run `traceview setup --remove`.";
 /// What the Start menu shortcut says about TraceView.
 const SHORTCUT_DESCRIPTION: &str = "A fast log viewer for Windows, in the spirit of CMTrace";
+/// The launcher's name: `traceview` with the `w` that marks the windowed
+/// twin of a console program, as in `pythonw.exe`. It sorts after
+/// `traceview.exe`, so completing `tracev` in a shell still gives that first.
+pub const LAUNCHER: &str = "tracevieww.exe";
+/// The viewer's name, which the launcher looks for beside itself.
+const VIEWER: &str = "traceview.exe";
 
 /// What setting up is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +79,39 @@ fn same_path(first: &Path, second: &Path) -> bool {
             (fs::canonicalize(first), fs::canonicalize(second)),
             (Ok(first), Ok(second)) if same_text(&first, &second)
         )
+}
+
+/// What a shortcut or a file type should open to show the copy of TraceView
+/// at `exe`: the launcher beside it, which starts it with no console window,
+/// or the copy itself where there's no launcher.
+pub fn opener_of(exe: &Path) -> PathBuf {
+    let launcher = exe.with_file_name(LAUNCHER);
+    if launcher.is_file() {
+        launcher
+    } else {
+        exe.to_path_buf()
+    }
+}
+
+/// The copy of TraceView that a shortcut's or a file type's program shows:
+/// the one beside a launcher, or the program itself.
+pub fn viewer_of(opener: PathBuf) -> PathBuf {
+    let is_launcher = opener
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case(LAUNCHER));
+    if is_launcher {
+        opener.with_file_name(VIEWER)
+    } else {
+        opener
+    }
+}
+
+/// The launcher to install with the copy at `this_exe`: the one a release
+/// carries inside it, or, for a build from source, the one built beside it.
+fn launcher_for(this_exe: &Path) -> Option<Vec<u8>> {
+    tv_platform::embedded_launcher()
+        .map(<[u8]>::to_vec)
+        .or_else(|| fs::read(this_exe.with_file_name(LAUNCHER)).ok())
 }
 
 /// The file types, as `.log, .lo_ and .evtx`.
@@ -125,7 +173,18 @@ impl Places {
     }
 
     pub fn installed_exe(&self) -> PathBuf {
-        self.folder().join("traceview.exe")
+        self.folder().join(VIEWER)
+    }
+
+    /// The launcher beside the installed copy, there or not.
+    pub fn installed_launcher(&self) -> PathBuf {
+        self.folder().join(LAUNCHER)
+    }
+
+    /// Whether `program` is the installed copy or its launcher, which is to
+    /// say whether a shortcut or a file type that opens it opens that copy.
+    fn opens_installed_copy(&self, program: &Path) -> bool {
+        same_path(program, &self.installed_exe()) || same_path(program, &self.installed_launcher())
     }
 
     /// The EXE to point agents at: the installed copy if there is one,
@@ -266,10 +325,15 @@ pub struct Plan {
     folder: PathBuf,
     copy: bool,
     replaces: bool,
-    /// Whether the Start menu shortcut needs making or pointing at the copy.
+    /// The launcher to write beside the copy, if the one there isn't it.
+    launcher: Option<Vec<u8>>,
+    /// What the Start menu shortcut and the file types open: the launcher,
+    /// if there is or will be one, and otherwise the copy itself.
+    opens: PathBuf,
+    /// Whether the Start menu shortcut needs making or pointing at that.
     shortcut: bool,
     on_path: bool,
-    /// Whether the file types need registering for the copy.
+    /// Whether the file types need registering for that.
     file_types: bool,
     skills: Vec<(&'static str, PathBuf, SkillState)>,
 }
@@ -309,14 +373,25 @@ pub fn plan(places: &Places, this_exe: &Path, purpose: Purpose) -> Plan {
             (agent, file, state)
         })
         .collect();
-    let opens_copy = |exe: Option<PathBuf>| exe.is_some_and(|exe| same_path(&exe, &installed));
+    let launcher_path = places.installed_launcher();
+    let there = fs::read(&launcher_path).ok();
+    let launcher = launcher_for(this_exe).filter(|launcher| there.as_ref() != Some(launcher));
+    let opens = if launcher.is_some() || there.is_some() {
+        launcher_path
+    } else {
+        installed.clone()
+    };
+    let opens_it =
+        |program: Option<PathBuf>| program.is_some_and(|program| same_path(&program, &opens));
     Plan {
         purpose,
         this_exe: this_exe.to_path_buf(),
         copy: !same_file(this_exe, &installed),
         replaces: installed.is_file(),
-        shortcut: !opens_copy(shortcuts::shortcut_target(&places.shortcut())),
-        file_types: purpose == Purpose::Install && !opens_copy(places.file_types.registered()),
+        shortcut: !opens_it(shortcuts::shortcut_target(&places.shortcut())),
+        file_types: purpose == Purpose::Install && !opens_it(places.file_types.registered()),
+        launcher,
+        opens,
         installed,
         folder: places.folder(),
         on_path: places.path.contains(&places.folder()),
@@ -328,6 +403,7 @@ impl Plan {
     /// Whether there's nothing left to do.
     pub fn is_done(&self) -> bool {
         !self.copy
+            && self.launcher.is_none()
             && !self.shortcut
             && self.on_path
             && !self.file_types
@@ -346,6 +422,12 @@ impl Plan {
             (true, false) => format!("- Copy TraceView to {folder}"),
             (true, true) => format!("- Replace the copy of TraceView in {folder} with this one"),
         });
+        if self.launcher.is_some() {
+            lines.push(format!(
+                "- Put `{LAUNCHER}` beside it, which opens it from Start and Explorer with no \
+                 console window"
+            ));
+        }
         lines.push(if self.shortcut {
             "- Add it to the Start menu, so typing TraceView in Start opens it".to_string()
         } else {
@@ -414,8 +496,13 @@ impl Plan {
                 format!("- Copied TraceView to {folder}")
             });
         }
+        if let Some(launcher) = &self.launcher {
+            write_exe(launcher, &places.installed_launcher())
+                .map_err(|error| format!("Couldn't put `{LAUNCHER}` in {folder}: {error}"))?;
+            done.push(format!("- Put `{LAUNCHER}` beside it"));
+        }
         if self.shortcut {
-            shortcuts::create_shortcut(&places.shortcut(), &self.installed, SHORTCUT_DESCRIPTION)
+            make_shortcut(places, &self.opens)
                 .map_err(|error| format!("Couldn't add TraceView to the Start menu: {error}"))?;
             done.push("- Added it to the Start menu".to_string());
         }
@@ -429,7 +516,7 @@ impl Plan {
         if self.file_types {
             places
                 .file_types
-                .register(&self.installed)
+                .register(&self.opens)
                 .map_err(|error| format!("Couldn't register it for files: {error}"))?;
             done.push(format!("- It now opens {} files", file_types_text()));
         }
@@ -490,20 +577,78 @@ fn copy_exe(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Keeps the skills setup wrote up to date when the installed copy runs, as
-/// after an update, so agents learn what this version can do. A skill is
-/// rewritten only if it has TraceView's mark and its text differs: none is
-/// added, and one someone else wrote is left alone. A skill that can't be
-/// written is tried again the next time.
-pub fn refresh_skills() {
+/// Writes an EXE beside its new home, then renames it into place, so a
+/// failed write never leaves half a file there, and a launcher being started
+/// at that moment is the old one or the new one, whole.
+fn write_exe(bytes: &[u8], to: &Path) -> io::Result<()> {
+    if let Some(folder) = to.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let fresh = to.with_extension(format!("exe.{}.new", std::process::id()));
+    let written = fs::write(&fresh, bytes).and_then(|()| fs::rename(&fresh, to));
+    if written.is_err() {
+        let _ = fs::remove_file(&fresh);
+    }
+    written
+}
+
+/// Makes the Start menu shortcut, opening `opens`. One that opens the
+/// launcher names TraceView to the taskbar as the launcher does, so the
+/// window it starts is taken for the shortcut's, pinned or not.
+fn make_shortcut(places: &Places, opens: &Path) -> io::Result<()> {
+    let through_launcher = same_path(opens, &places.installed_launcher());
+    shortcuts::create_shortcut(
+        &places.shortcut(),
+        opens,
+        SHORTCUT_DESCRIPTION,
+        through_launcher.then_some(tv_platform::APP_ID),
+    )
+}
+
+/// Keeps what setup did up to date when the installed copy runs, as after
+/// an update, which replaces only `traceview.exe`: the skills setup wrote,
+/// so agents learn what this version can do, and the launcher beside it.
+pub fn refresh() {
     let (Ok(places), Ok(running)) = (Places::current(), std::env::current_exe()) else {
         return;
     };
     if places.is_installed_copy(&running) {
         refresh_skills_in(&places);
+        refresh_launcher_in(&places, tv_platform::embedded_launcher());
     }
 }
 
+/// Writes the launcher this copy carries beside it, if it isn't there
+/// already, and has the shortcut and file types that setup pointed at the
+/// copy itself open the launcher instead. That's how a copy installed by a
+/// version from before there was a launcher gets one when it updates. A
+/// shortcut or file type that opens anything else is left alone, and one
+/// that can't be written is tried again when the launcher next changes.
+fn refresh_launcher_in(places: &Places, launcher: Option<&[u8]>) {
+    let Some(launcher) = launcher else {
+        return;
+    };
+    let path = places.installed_launcher();
+    let current = fs::metadata(&path).is_ok_and(|there| there.len() == launcher.len() as u64)
+        && fs::read(&path).is_ok_and(|there| there == launcher);
+    if current || write_exe(launcher, &path).is_err() {
+        return;
+    }
+    let installed = places.installed_exe();
+    let opens_copy =
+        |program: Option<PathBuf>| program.is_some_and(|program| same_path(&program, &installed));
+    if opens_copy(shortcuts::shortcut_target(&places.shortcut())) {
+        let _ = make_shortcut(places, &path);
+    }
+    if opens_copy(places.file_types.registered()) {
+        let _ = places.file_types.register(&path);
+    }
+}
+
+/// Rewrites the skills setup wrote whose text has changed. A skill is
+/// rewritten only if it has TraceView's mark and its text differs: none is
+/// added, and one someone else wrote is left alone. A skill that can't be
+/// written is tried again the next time.
 fn refresh_skills_in(places: &Places) {
     let text = skill(&places.installed_exe());
     for (_, file) in places.skill_files() {
@@ -534,6 +679,8 @@ fn write_skill(file: &Path, text: &str) -> io::Result<()> {
 pub struct Removal {
     folder: PathBuf,
     installed: Option<PathBuf>,
+    /// The launcher beside the installed copy, if it's there.
+    launcher: Option<PathBuf>,
     /// Whether this EXE is the installed one, which can't delete itself.
     running_it: bool,
     /// The Start menu shortcut, if it opens the installed copy.
@@ -546,12 +693,14 @@ pub struct Removal {
 
 pub fn removal(places: &Places, this_exe: &Path) -> Removal {
     let installed = places.installed_exe();
+    let launcher = places.installed_launcher();
     let ours = |file: &Path| fs::read_to_string(file).is_ok_and(|text| text.contains(MARK));
     let shortcut = places.shortcut();
-    let opens_copy =
-        shortcuts::shortcut_target(&shortcut).is_some_and(|target| same_path(&target, &installed));
+    let opens_copy = shortcuts::shortcut_target(&shortcut)
+        .is_some_and(|target| places.opens_installed_copy(&target));
     Removal {
         folder: places.folder(),
+        launcher: launcher.is_file().then_some(launcher),
         shortcut: opens_copy.then_some(shortcut),
         file_types: places.file_types.registered().is_some(),
         running_it: installed.is_file()
@@ -571,6 +720,7 @@ pub fn removal(places: &Places, this_exe: &Path) -> Removal {
 impl Removal {
     pub fn is_empty(&self) -> bool {
         self.installed.is_none()
+            && self.launcher.is_none()
             && self.shortcut.is_none()
             && !self.on_path
             && !self.file_types
@@ -595,6 +745,9 @@ impl Removal {
         }
         for (agent, _) in &self.skills {
             lines.push(format!("- Delete its skill for {agent}"));
+        }
+        if let Some(launcher) = &self.launcher {
+            lines.push(format!("- Delete {}", launcher.display()));
         }
         if let Some(installed) = &self.installed {
             lines.push(format!("- Delete {}", installed.display()));
@@ -637,6 +790,16 @@ impl Removal {
                 let _ = fs::remove_dir(folder);
             }
             done.push(format!("- Deleted its skill for {agent}"));
+        }
+        if let Some(launcher) = &self.launcher {
+            // It only runs for a moment, so nothing holds it.
+            done.push(match fs::remove_file(launcher) {
+                Ok(()) => format!("- Deleted {}", launcher.display()),
+                Err(_) => format!(
+                    "- Couldn't delete {}. Delete it by hand",
+                    launcher.display()
+                ),
+            });
         }
         if let Some(installed) = &self.installed {
             done.push(self.delete_exe(installed));
@@ -922,10 +1085,205 @@ mod tests {
         assert!(super::removal(&places, &exe).is_empty());
     }
 
+    /// Puts a launcher beside the fixture's EXE, as a build from source has.
+    fn with_launcher(exe: &Path, bytes: &[u8]) {
+        fs::write(exe.with_file_name(LAUNCHER), bytes).unwrap();
+    }
+
+    #[test]
+    fn a_copy_with_no_launcher_is_opened_itself() {
+        let Fixture { places, exe, _dir } = fixture("no launcher", &[]);
+        let plan = plan(&places, &exe, Purpose::Install);
+        assert!(!plan.describe().contains(LAUNCHER));
+        plan.apply(&places).unwrap();
+        assert!(!places.installed_launcher().exists());
+        assert_eq!(shortcuts::shortcut_app_id(&places.shortcut()), None);
+        assert_eq!(opener_of(&places.installed_exe()), places.installed_exe());
+    }
+
+    #[test]
+    fn installing_puts_the_launcher_beside_the_copy_and_opens_through_it() {
+        let Fixture { places, exe, _dir } = fixture("launcher", &[]);
+        with_launcher(&exe, b"the launcher");
+        let plan = plan(&places, &exe, Purpose::Install);
+        let described = plan.describe();
+        assert!(
+            described.contains("- Put `tracevieww.exe` beside it"),
+            "{described}"
+        );
+        let report = plan.apply(&places).unwrap();
+        assert!(
+            report.contains("- Put `tracevieww.exe` beside it"),
+            "{report}"
+        );
+
+        let launcher = places.installed_launcher();
+        assert_eq!(fs::read(&launcher).unwrap(), b"the launcher");
+        assert_eq!(fs::read(places.installed_exe()).unwrap(), b"the program");
+        let target = shortcuts::shortcut_target(&places.shortcut()).unwrap();
+        assert!(same_path(&target, &launcher), "{}", target.display());
+        assert_eq!(
+            shortcuts::shortcut_app_id(&places.shortcut()).as_deref(),
+            Some(tv_platform::APP_ID),
+            "so the taskbar takes the viewer's window for this shortcut"
+        );
+        let registered = places.file_types.registered().unwrap();
+        assert!(
+            same_path(&registered, &launcher),
+            "{}",
+            registered.display()
+        );
+        assert_eq!(opener_of(&places.installed_exe()), launcher);
+        assert_eq!(viewer_of(registered), places.installed_exe());
+        let beside: Vec<_> = fs::read_dir(places.folder())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(beside, [VIEWER, LAUNCHER], "nothing else is left there");
+
+        let again = super::plan(&places, &exe, Purpose::Install);
+        assert!(again.is_done(), "{}", again.describe());
+        // The installed copy finds its own launcher beside it, and so does a
+        // copy that has none of its own.
+        assert!(super::plan(&places, &places.installed_exe(), Purpose::Install).is_done());
+        fs::remove_file(exe.with_file_name(LAUNCHER)).unwrap();
+        assert!(super::plan(&places, &exe, Purpose::Install).is_done());
+
+        let removal = removal(&places, &exe);
+        let described = removal.describe();
+        assert!(
+            described.contains(&format!("- Delete {}", launcher.display())),
+            "{described}"
+        );
+        assert!(
+            described.contains("Take it out of the Start menu"),
+            "{described}"
+        );
+        removal.apply(&places).unwrap();
+        assert!(!places.shortcut().exists());
+        assert!(!places.folder().exists());
+        assert_eq!(places.file_types.registered(), None);
+        assert!(super::removal(&places, &exe).is_empty());
+    }
+
+    #[test]
+    fn a_changed_launcher_replaces_the_one_installed() {
+        let Fixture { places, exe, _dir } = fixture("newer launcher", &[]);
+        with_launcher(&exe, b"the launcher");
+        plan(&places, &exe, Purpose::Install)
+            .apply(&places)
+            .unwrap();
+        with_launcher(&exe, b"a newer launcher");
+        let plan = plan(&places, &exe, Purpose::Install);
+        assert!(!plan.is_done());
+        let report = plan.apply(&places).unwrap();
+        assert!(
+            report.contains("- Put `tracevieww.exe` beside it"),
+            "{report}"
+        );
+        assert!(
+            !report.contains("Start menu"),
+            "the shortcut already opens it: {report}"
+        );
+        assert_eq!(
+            fs::read(places.installed_launcher()).unwrap(),
+            b"a newer launcher"
+        );
+    }
+
+    #[test]
+    fn an_update_gives_an_older_install_its_launcher() {
+        let Fixture { places, exe, _dir } = fixture("refresh launcher", &[]);
+        // Installed by a version from before there was a launcher.
+        plan(&places, &exe, Purpose::Install)
+            .apply(&places)
+            .unwrap();
+        let launcher = places.installed_launcher();
+        let opens = |places: &Places| {
+            (
+                shortcuts::shortcut_target(&places.shortcut()).unwrap(),
+                places.file_types.registered().unwrap(),
+            )
+        };
+        let (shortcut, registered) = opens(&places);
+        assert!(same_path(&shortcut, &places.installed_exe()));
+        assert!(same_path(&registered, &places.installed_exe()));
+
+        // A build from source carries none, and changes nothing.
+        refresh_launcher_in(&places, None);
+        assert!(!launcher.exists());
+
+        refresh_launcher_in(&places, Some(b"the launcher"));
+        assert_eq!(fs::read(&launcher).unwrap(), b"the launcher");
+        let (shortcut, registered) = opens(&places);
+        assert!(same_path(&shortcut, &launcher), "{}", shortcut.display());
+        assert!(
+            same_path(&registered, &launcher),
+            "{}",
+            registered.display()
+        );
+        assert_eq!(
+            shortcuts::shortcut_app_id(&places.shortcut()).as_deref(),
+            Some(tv_platform::APP_ID)
+        );
+        assert!(super::plan(&places, &exe, Purpose::Install).is_done());
+
+        // A launcher that's already there is left as it is, with whatever
+        // the shortcut and file types open by then.
+        make_shortcut(&places, &places.installed_exe()).unwrap();
+        places.file_types.register(&places.installed_exe()).unwrap();
+        refresh_launcher_in(&places, Some(b"the launcher"));
+        let (shortcut, registered) = opens(&places);
+        assert!(same_path(&shortcut, &places.installed_exe()));
+        assert!(same_path(&registered, &places.installed_exe()));
+
+        // The next version's launcher differs, so it's written, and they follow.
+        refresh_launcher_in(&places, Some(b"a newer launcher"));
+        assert_eq!(fs::read(&launcher).unwrap(), b"a newer launcher");
+        let (shortcut, registered) = opens(&places);
+        assert!(same_path(&shortcut, &launcher));
+        assert!(same_path(&registered, &launcher));
+        let beside: Vec<_> = fs::read_dir(places.folder())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(beside, [VIEWER, LAUNCHER], "nothing is left beside them");
+    }
+
+    #[test]
+    fn refreshing_leaves_a_shortcut_and_file_types_for_something_else_alone() {
+        let Fixture { places, exe, _dir } = fixture("refresh others", &[]);
+        plan(&places, &exe, Purpose::Agents).apply(&places).unwrap();
+        // A portable copy opens files, and the shortcut is someone else's.
+        shortcuts::create_shortcut(&places.shortcut(), &exe, "Someone else's", None).unwrap();
+        places.file_types.register(&exe).unwrap();
+        refresh_launcher_in(&places, Some(b"the launcher"));
+        assert!(places.installed_launcher().is_file());
+        let shortcut = shortcuts::shortcut_target(&places.shortcut()).unwrap();
+        assert!(same_path(&shortcut, &exe), "{}", shortcut.display());
+        assert_eq!(shortcuts::shortcut_app_id(&places.shortcut()), None);
+        let registered = places.file_types.registered().unwrap();
+        assert!(same_path(&registered, &exe), "{}", registered.display());
+    }
+
+    #[test]
+    fn a_launcher_opens_the_copy_beside_it() {
+        let copy = PathBuf::from(r"C:\Tools\TraceView\traceview.exe");
+        assert_eq!(viewer_of(copy.clone()), copy);
+        assert_eq!(
+            viewer_of(PathBuf::from(r"C:\Tools\TraceView\TraceViewW.exe")),
+            copy
+        );
+        let other = PathBuf::from(r"C:\Tools\notepad.exe");
+        assert_eq!(viewer_of(other.clone()), other);
+        // With no launcher beside it, a copy is opened itself.
+        assert_eq!(opener_of(&copy), copy);
+    }
+
     #[test]
     fn a_start_menu_shortcut_to_something_else_is_left_alone() {
         let Fixture { places, exe, _dir } = fixture("other shortcut", &[]);
-        shortcuts::create_shortcut(&places.shortcut(), &exe, "Someone else's").unwrap();
+        shortcuts::create_shortcut(&places.shortcut(), &exe, "Someone else's", None).unwrap();
         assert!(super::removal(&places, &exe).is_empty());
         assert!(places.shortcut().exists());
         // Installing points it at the installed copy.

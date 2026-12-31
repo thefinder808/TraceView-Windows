@@ -30,9 +30,9 @@ fn main() -> ExitCode {
     }
 
     // Setup says what it will change and asks first, so it's left to do any
-    // update to the skills itself.
+    // update to the skills and the launcher itself.
     if args.first().is_none_or(|command| command != "setup") {
-        setup::refresh_skills();
+        setup::refresh();
     }
 
     match args.as_slice() {
