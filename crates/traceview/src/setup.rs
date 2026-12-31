@@ -1135,10 +1135,11 @@ mod tests {
         );
         assert_eq!(opener_of(&places.installed_exe()), launcher);
         assert_eq!(viewer_of(registered), places.installed_exe());
-        let beside: Vec<_> = fs::read_dir(places.folder())
+        let mut beside: Vec<_> = fs::read_dir(places.folder())
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
             .collect();
+        beside.sort();
         assert_eq!(beside, [VIEWER, LAUNCHER], "nothing else is left there");
 
         let again = super::plan(&places, &exe, Purpose::Install);
@@ -1243,10 +1244,11 @@ mod tests {
         let (shortcut, registered) = opens(&places);
         assert!(same_path(&shortcut, &launcher));
         assert!(same_path(&registered, &launcher));
-        let beside: Vec<_> = fs::read_dir(places.folder())
+        let mut beside: Vec<_> = fs::read_dir(places.folder())
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
             .collect();
+        beside.sort();
         assert_eq!(beside, [VIEWER, LAUNCHER], "nothing is left beside them");
     }
 
