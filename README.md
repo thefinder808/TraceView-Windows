@@ -185,7 +185,7 @@ For logs from many PCs, kept one folder or zip per PC, `summarize --machines` ta
 
 `--rare` turns that around: problems on the fewest machines come first, to find what's unusual rather than the errors every PC logs.
 
-`compare` puts a PC with a problem beside a healthy one, each a folder, a zip or a log. Most warnings and errors turn up on healthy PCs too, so it leaves out the ones both have. It lists those only the first PC has, those on both but with error codes only the first has, and those the first logs far more often: at least ten times, and five times as often per day. Problems in logs the healthy PC doesn't have are listed apart, as there's nothing to compare them with. Patterns are matched by log, level and message, apart from numbers and codes. With `--last`, each PC counts back from its own newest entry:
+`compare` puts a PC with a problem beside a healthy one, each a folder, a zip or a log. Most warnings and errors turn up on healthy PCs too, so it leaves out the ones both have. It lists those only the first PC has, those on both but with error codes only the first has, and those the first logs far more often: at least ten times, and five times as often for each day that log covers. Problems in logs the healthy PC doesn't have, or has no rows in for the time asked for, are listed apart, as there's nothing to compare them with. Patterns are matched by log, level and message, apart from numbers, codes, the two PCs' names, as their folders or zips are called, and the names of folders in `C:\Users`. With `--last`, each PC counts back from its own newest entry:
 
 ```powershell
 .\traceview.exe compare C:\Logs\PC-1842.zip C:\Logs\PC-1900.zip --last 7d --format agent

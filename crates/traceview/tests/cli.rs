@@ -3073,3 +3073,46 @@ fn compare_takes_two_logs_and_each_pcs_own_last_day() {
     assert_eq!(json["problem"]["window"]["to"], "2026-10-20T10:00:00");
     assert_eq!(json["healthy"]["window"]["to"], "2026-10-12T10:00:00");
 }
+
+#[test]
+fn compare_goes_by_each_logs_own_days_and_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let pc = |name: &str, logs: &[(&str, String)]| {
+        let folder = dir.path().join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        for (log, text) in logs {
+            std::fs::write(folder.join(log), text).unwrap();
+            written_on(&folder.join(log), OCTOBER_25);
+        }
+        folder.to_str().unwrap().to_string()
+    };
+    let loops = |day: u32, count: usize| sccm_row("Retry failed", day, 3).repeat(count);
+    // The healthy PC has another log going back further, which says nothing
+    // about how often this one logs its error.
+    let bad = pc("BAD1", &[("CAS.log", loops(20, 20))]);
+    let good = pc(
+        "GOOD1",
+        &[
+            ("CAS.log", loops(20, 20)),
+            (
+                "Other.log",
+                sccm_row("Old", 10, 1) + &sccm_row("New", 24, 1),
+            ),
+        ],
+    );
+    for (first, second) in [(&bad, &good), (&good, &bad)] {
+        let json = stdout_json(&traceview(&["compare", first, second]));
+        assert_eq!(json["result"]["more_often"], serde_json::json!([]));
+        assert_eq!(json["result"]["on_both"], 1);
+    }
+
+    // In its last day, the healthy PC's CAS.log has no rows, so there's
+    // nothing to compare with.
+    let json = stdout_json(&traceview(&["compare", &bad, &good, "--last", "1d"]));
+    assert_eq!(json["result"]["only_here"], serde_json::json!([]));
+    assert_eq!(json["result"]["not_comparable"][0]["count"], 20);
+    assert_eq!(
+        json["healthy"]["logs_without_rows"],
+        serde_json::json!(["CAS.log"])
+    );
+}
