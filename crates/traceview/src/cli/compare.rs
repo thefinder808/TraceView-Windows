@@ -9,6 +9,7 @@
 
 use super::agent::{codes_by_pattern, Codes, Section, Spend, Suffixes};
 use super::*;
+use regex::Regex;
 
 /// How many times as often a problem must be logged on the PC with the problem
 /// to count as a difference, and how many times at least. Both PCs log at
@@ -180,6 +181,7 @@ fn log_key(file: &str, single: bool) -> String {
 /// folders of the people who use them.
 struct Names {
     pcs: Vec<String>,
+    people: Regex,
 }
 
 /// The shortest PC name looked for, as a shorter one could be part of a word.
@@ -209,7 +211,14 @@ impl Names {
         }
         // Longest first, so one inside another doesn't split it.
         pcs.sort_by_key(|name| std::cmp::Reverse(name.len()));
-        Self { pcs }
+        // Only a folder with more of the path after it, as without that there's
+        // no telling where a name ends and the rest of the message begins,
+        // which may be what differs. A name can hold a placeholder.
+        let people = Regex::new(
+            r#"([\\/]users[\\/]+)(?:<\w+>|[^\\/:*?"'<>|,])*(?:<\w+>|[^\\/:*?"'<>|,\s])([\\/])"#,
+        )
+        .expect("a valid pattern");
+        Self { pcs, people }
     }
 
     /// A template without them, for matching only.
@@ -219,17 +228,9 @@ impl Names {
         for name in &self.pcs {
             text = text.replace(name.as_str(), "<pc>");
         }
-        let mut out = String::with_capacity(text.len());
-        let mut rest = text.as_str();
-        while let Some(at) = rest.find(r"\users\") {
-            let (before, after) = rest.split_at(at + r"\users\".len());
-            out.push_str(before);
-            let end = after.find(['\\', '"', '\'', '/']).unwrap_or(after.len());
-            out.push_str("<user>");
-            rest = &after[end..];
-        }
-        out.push_str(rest);
-        out
+        self.people
+            .replace_all(&text, "${1}<user>${2}")
+            .into_owned()
     }
 }
 
@@ -713,7 +714,27 @@ mod tests {
             bare(r"PC-<n> could not open C:\Users\Ann\AppData\x.txt"),
             bare(r"HEALTHY could not open C:\users\bob.b\AppData\x.txt")
         );
-        assert_eq!(bare(r"in C:\Users\Ann"), r"in c:\users\<user>");
+        for (one, other) in [
+            (r"C:\\Users\\Ann\\x", r"C:\\Users\\Bob Lee<n>\\x"),
+            ("file:///C:/Users/Ann/x", "file:///C:/Users/bob.b/x"),
+        ] {
+            assert_eq!(bare(one), bare(other));
+        }
+        // What follows a path that ends with the folder still counts.
+        for (one, other) in [
+            (r"C:\Users\Ann: denied", r"C:\Users\Ann: not found"),
+            (r"C:\Users\Ann was denied", r"C:\Users\Ann was not found"),
+            (
+                r"C:\Users\Ann: denied by D:\x",
+                r"C:\Users\Ann: not found in D:\x",
+            ),
+            (
+                r"C:\Users\Ann denied by \\srv\x",
+                r"C:\Users\Ann not found on \\srv\x",
+            ),
+        ] {
+            assert_ne!(bare(one), bare(other));
+        }
         assert_eq!(bare("é Ünder pc-<n>"), "é Ünder <pc>");
         // Too short to tell from part of a word.
         assert_eq!(Names::new(["PC1", "22"]).taken_out_of("epc1x"), "epc1x");
