@@ -195,6 +195,12 @@ Some ConfigMgr problems are only ever logged as info, so a summary's problem pat
 
 `--format lines` gives one short line per row instead of JSON, at under half the size, and each row starts with its log and row number, as in `CBS.log:11503`. For a summary, it gives a line per log with problems and per problem pattern, at about a third of the JSON's size.
 
+`--format agent` holds the same in fewer tokens, for an AI agent that pays for each one. It works with `summarize`, `query`, `trace` and `inventory`. Rows are listed under their day, files under the folder they share, and repeats are folded. A message over 300 characters is cut, and any error codes in the part left out are named. A summary shows each problem as a real row, and when that problem's rows have different error codes, it counts each code and says what it means. The other formats stay as they are. `--budget 1500` keeps the output to about that many tokens, counting three characters to a token. It drops whole entries, the least important first, and says how many it left out, or where the next page starts:
+
+```powershell
+.\traceview.exe summarize C:\Logs\Support_1.zip --last 24h --format agent --budget 1500
+```
+
 To see what happened last, `--newest-first` starts from the end, so `--limit 10` gives the last ten matches:
 
 ```powershell
