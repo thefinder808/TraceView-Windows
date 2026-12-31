@@ -553,6 +553,12 @@ fn count_other_files(folder: &Path, recurse: bool, passed: &mut Passed) {
 fn inventory_lines(output: &InventoryOutput, shape: &Shape) -> Vec<String> {
     let result = &output.result;
     let mut lines = Vec::new();
+    // Said once for an agent, and on every line otherwise.
+    let folder = if shape.form == Form::Agent {
+        agent::shared_folder(result.logs.iter().map(|log| log.file.as_str()))
+    } else {
+        String::new()
+    };
     if shape.header {
         let span = match (&result.first_timestamp, &result.last_timestamp) {
             (Some(first), Some(last)) => format!(", {first} to {last}"),
@@ -588,12 +594,13 @@ fn inventory_lines(output: &InventoryOutput, shape: &Shape) -> Vec<String> {
             ));
         }
         lines.extend(output.notes.iter().map(|note| format!("# Note: {note}")));
+        lines.extend(agent::folder_line(&folder));
         lines.push("# Each line: file rows first last rotated_files".to_string());
     }
     let logs = result.logs.iter().map(|log| {
         let mut line = format!(
             "{} {} {} {} {}",
-            log.file,
+            log.file.strip_prefix(&folder).unwrap_or(&log.file),
             log.rows,
             log.first_timestamp.as_deref().unwrap_or("-"),
             log.last_timestamp.as_deref().unwrap_or("-"),
