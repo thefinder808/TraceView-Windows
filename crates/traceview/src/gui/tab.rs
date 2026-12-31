@@ -16,7 +16,7 @@ use super::rules::RuleSet;
 use super::search::{self, Matches, Target};
 use super::settings::Settings;
 use super::watch::{Applied, Watcher};
-use crate::{dumps, events};
+use crate::{dumps, events, zipped};
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Component, Path, PathBuf, Prefix};
@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 use tv_engine::merge::{self, MergedRow};
 use tv_engine::overview as counting;
 use tv_engine::query::Query;
+use tv_engine::zips::MAX_UNPACKED;
 use tv_engine::{CacheUse, Change, Control, CustomFormat, Level, LogFile, OpenStats};
 use tv_platform::Waker;
 use tv_ui::text_field::TextField;
@@ -71,6 +72,12 @@ pub struct Document {
 }
 
 impl Document {
+    /// Whether new rows are looked for in any of its files. A log in a zip
+    /// can't gain any.
+    pub fn is_live(&self) -> bool {
+        self.sources.iter().any(|source| source.watcher.is_live())
+    }
+
     pub fn is_merged(&self) -> bool {
         self.order.is_some()
     }
@@ -160,8 +167,18 @@ impl Document {
     }
 }
 
+/// What keeps an open log's rows current.
+enum Kept {
+    /// Its file, which is watched for new rows.
+    File,
+    /// A temporary copy, which goes when the tab closes.
+    Copy(events::Feed),
+    /// Nothing, as it's in a zip and can't change.
+    Still,
+}
+
 struct Opened {
-    logs: Vec<(LogFile, OpenStats, Option<events::Feed>)>,
+    logs: Vec<(LogFile, OpenStats, Kept)>,
     order: Option<Vec<MergedRow>>,
 }
 
@@ -298,11 +315,33 @@ fn mapped_machine(letter: u8) -> Option<String> {
     entry.as_ref().and_then(|(_, machine)| machine.clone())
 }
 
+/// The longest a zip's name is shown beside a log's, in characters. Some are
+/// named with a GUID, which would leave a tab no room for the log.
+const LONGEST_ZIP_NAME: usize = 24;
+
+/// Where a log came from, to show after its name: the zip it's in, without
+/// `.zip`, as zips are usually named after a PC, or else the machine it's on
+/// when that's another PC. A zip on a share came from some other PC than the
+/// server, so its server isn't named.
+fn origin(path: &Path) -> Option<String> {
+    let Some(zip) = zipped::zip_named_in(path) else {
+        return machine(path);
+    };
+    let name = zip.file_stem()?.to_string_lossy();
+    Some(if name.chars().count() > LONGEST_ZIP_NAME {
+        let start: String = name.chars().take(LONGEST_ZIP_NAME - 1).collect();
+        format!("{start}\u{2026}")
+    } else {
+        name.into_owned()
+    })
+}
+
 /// The name a log or folder is shown by: its file name, plus the machine it's
-/// on when that's another PC, as in `WUAHandler.log (SRV01)`.
+/// on when that's another PC, as in `WUAHandler.log (SRV01)`, or the zip it's
+/// in, as in `WUAHandler.log (PC1)`.
 pub fn display_name(path: &Path) -> String {
-    match (path.file_name(), machine(path)) {
-        (Some(name), Some(machine)) => format!("{} ({machine})", name.to_string_lossy()),
+    match (path.file_name(), origin(path)) {
+        (Some(name), Some(origin)) => format!("{} ({origin})", name.to_string_lossy()),
         _ => file_name(path),
     }
 }
@@ -313,6 +352,7 @@ fn open_logs(
     progress: &AtomicU64,
 ) -> io::Result<Opened> {
     let mut logs = Vec::with_capacity(paths.len());
+    let mut zips = zipped::Reader::default();
     for path in paths {
         logs.push(match events::source(path) {
             Some(source) => {
@@ -321,19 +361,25 @@ fn open_logs(
                 // An event log's copy is read as itself: no custom format,
                 // and no index cache for a file that's gone when it closes.
                 let (log, stats) = LogFile::open_with(&feed.path(), None, &[], &AtomicU64::new(0))?;
-                (log, stats, Some(feed))
+                (log, stats, Kept::Copy(feed))
             }
             // A crash dump's summary is read the same way, and isn't followed.
             None if dumps::is_dump(path) => {
                 let copy = dumps::convert(path).map_err(io::Error::other)?;
                 let feed = events::Feed::new(copy, None);
                 let (log, stats) = LogFile::open_with(&feed.path(), None, &[], &AtomicU64::new(0))?;
-                (log, stats, Some(feed))
+                (log, stats, Kept::Copy(feed))
             }
-            None => {
-                let (log, stats) = LogFile::open_with_formats(path, formats, progress)?;
-                (log, stats, None)
-            }
+            None => match zipped::inside(path) {
+                Some(inside) => {
+                    let (log, stats) = zips.open(&inside, path, formats, MAX_UNPACKED)?;
+                    (log, stats, Kept::Still)
+                }
+                None => {
+                    let (log, stats) = LogFile::open_with_formats(path, formats, progress)?;
+                    (log, stats, Kept::File)
+                }
+            },
         });
     }
     let order = if logs.len() > 1 {
@@ -458,12 +504,12 @@ impl Tab {
     }
 
     /// The title split so its tab can shorten the file name and keep the
-    /// machine whole: ("WUAHandler.log", " (SRV01)"). The second part is
-    /// empty for a log on this PC, or a merged tab.
+    /// machine or zip whole: ("WUAHandler.log", " (SRV01)"). The second part
+    /// is empty for a log on this PC, or a merged tab.
     pub fn title_parts(&self) -> (String, String) {
         if let [path] = self.paths.as_slice() {
-            if let (Some(name), Some(machine)) = (path.file_name(), machine(path)) {
-                return (name.to_string_lossy().into_owned(), format!(" ({machine})"));
+            if let (Some(name), Some(origin)) = (path.file_name(), origin(path)) {
+                return (name.to_string_lossy().into_owned(), format!(" ({origin})"));
             }
         }
         (self.title(), String::new())
@@ -637,19 +683,28 @@ impl Tab {
                         .logs
                         .into_iter()
                         .zip(&self.paths)
-                        .map(|((log, stats, feed), path)| {
+                        .map(|((log, stats, kept), path)| {
                             let log: SharedLog = Arc::new(RwLock::new(log));
                             let wake = waker.clone();
                             let mut cache = RowCache::new(log.clone(), move || wake.wake());
                             cache.set_rules(rules.clone());
+                            let watcher = match kept {
+                                Kept::Still => Watcher::still(),
+                                Kept::File | Kept::Copy(_) => {
+                                    Watcher::start(log.clone(), waker.clone())
+                                }
+                            };
                             Source {
                                 path: path.clone(),
                                 cache,
-                                watcher: Watcher::start(log.clone(), waker.clone()),
+                                watcher,
                                 bookmarks: settings.bookmarks_for(path),
                                 log,
                                 stats,
-                                _feed: feed,
+                                _feed: match kept {
+                                    Kept::Copy(feed) => Some(feed),
+                                    Kept::File | Kept::Still => None,
+                                },
                             }
                         })
                         .collect();
@@ -1483,7 +1538,9 @@ impl Tab {
                 }
             ));
         }
-        if self.is_paused() {
+        if !document.is_live() {
+            // Nothing to follow or pause.
+        } else if self.is_paused() {
             parts.push("Paused".to_string());
         } else if self.following {
             parts.push("Following".to_string());
@@ -1572,6 +1629,14 @@ mod tests {
         // A drive mapped to a share is named by the share's server.
         assert_eq!(server(Path::new(r"\\SRV01\c$")), Some("SRV01".to_string()));
         assert_eq!(server(Path::new(r"C:\Logs")), None);
+        // A log in a zip is named with the zip, wherever that is.
+        assert_eq!(name(r"C:\Logs\PC1.zip\CCM\Logs\CAS.log"), "CAS.log (PC1)");
+        assert_eq!(name(r"\\SRV01\Logs\PC1.zip\CAS.log"), "CAS.log (PC1)");
+        assert_eq!(name(r"\\SRV01\Logs\PC1.zip"), "PC1.zip (SRV01)");
+        assert_eq!(
+            name(r"C:\Support_1b2c3d4e-0000-0000-0000-000000000000.zip\CAS.log"),
+            "CAS.log (Support_1b2c3d4e-0000-0\u{2026})"
+        );
         // A share's root has no file name, and its path already names the
         // machine.
         assert_eq!(name(r"\\SRV01\c$\"), r"\\SRV01\c$\");

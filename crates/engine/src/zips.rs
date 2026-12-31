@@ -1,6 +1,6 @@
 //! Logs inside zip files, such as the client logs ConfigMgr collects as
-//! `Support_<guid>.zip`. This lists a zip's files and unpacks one. The
-//! command line writes each log it reads to a temporary file and opens that.
+//! `Support_<guid>.zip`. This lists a zip's files and unpacks one. TraceView
+//! writes each log it reads to a temporary file and opens that.
 //!
 //! A zip is untrusted input, read with the `zip` crate. Only stored and
 //! deflated files are unpacked, and only up to a limit counted as they're

@@ -5,12 +5,14 @@
 //! Opening a folder, such as one of logs copied from another PC, lists its
 //! logs here instead, newest first. Each is marked with how many errors and
 //! warnings it has, counted in the background, so the logs worth reading
-//! stand out before any is opened.
+//! stand out before any is opened. A zip is listed like a folder, with the
+//! logs in all its folders, and a folder's zips are listed among its logs.
 
 use super::app::readable_size;
-use super::places::{FolderJob, LogEntry, Place};
+use super::places::{FolderJob, Listing, LogEntry, Place};
 use super::settings::Settings;
 use super::tab::{display_name, file_name, with_commas};
+use crate::zipped;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
@@ -44,7 +46,8 @@ const MOST_RECENT: usize = 10;
 const MOST_COUNTED_BYTES: u64 = 256 * 1024 * 1024;
 const UI_LEFT: TextStyle = TextStyle::new(FontRole::Ui, Align::Left);
 const KEY_LOG_INDENT: &str = "    ";
-const INTRODUCTION: &str = "Open a log, or drop logs or a folder anywhere in this window.";
+const INTRODUCTION: &str =
+    "Open a log, or drop logs, a folder or a zip of logs anywhere in this window.";
 
 /// What choosing something on the page does.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,12 +129,13 @@ impl CountJob {
             .collect();
         let (waker, stopped) = (waker.clone(), stop.clone());
         std::thread::spawn(move || {
+            let mut zips = zipped::Reader::default();
             for (index, (path, size)) in logs.into_iter().enumerate() {
                 if stopped.load(Ordering::Relaxed) {
                     return;
                 }
                 let counts = (size <= MOST_COUNTED_BYTES)
-                    .then(|| count(&path, &formats))
+                    .then(|| count(&path, &formats, &mut zips))
                     .flatten();
                 if sender.send((index, counts)).is_err() {
                     return;
@@ -150,8 +154,16 @@ impl Drop for CountJob {
 }
 
 /// Reads a log's errors and warnings from its index, as its severity chips do.
-fn count(path: &Path, formats: &[Arc<CustomFormat>]) -> Option<Counts> {
-    let (log, _) = LogFile::open_with_formats(path, formats, &AtomicU64::new(0)).ok()?;
+/// A zip in a folder isn't counted, as its logs would all have to be read.
+fn count(path: &Path, formats: &[Arc<CustomFormat>], zips: &mut zipped::Reader) -> Option<Counts> {
+    if zipped::is_zip(path) {
+        return None;
+    }
+    let (log, _) = match zipped::inside(path) {
+        Some(inside) => zips.open(&inside, path, formats, MOST_COUNTED_BYTES),
+        None => LogFile::open_with_formats(path, formats, &AtomicU64::new(0)),
+    }
+    .ok()?;
     let mut counts = Counts {
         rows: log.rows() as u64,
         ..Counts::default()
@@ -220,11 +232,15 @@ fn parent_label(path: &Path) -> String {
 
 struct Folder {
     path: PathBuf,
+    /// For a zip opened from a folder shown here, that folder, to go back to.
+    from: Option<PathBuf>,
     listing: Option<FolderJob>,
     logs: Vec<LogEntry>,
     counts: Vec<Count>,
     counting: Option<CountJob>,
     formats: Vec<Arc<CustomFormat>>,
+    /// Logs in a zip that can't be unpacked.
+    unreadable: usize,
     problem: Option<String>,
 }
 
@@ -237,18 +253,39 @@ impl Folder {
         if let Some(problem) = &self.problem {
             return format!("{path} · couldn't list it: {problem}");
         }
-        if self.logs.is_empty() {
-            return format!("{path} · no .log, .lo_ or .txt files here");
+        let zips = self
+            .logs
+            .iter()
+            .filter(|log| zipped::is_zip(&log.path))
+            .count();
+        let mut more = String::new();
+        if zips > 0 {
+            more = format!(" · {}", plural(zips as u64, "zip", "zips"));
         }
-        let logs = plural(self.logs.len() as u64, "log", "logs");
+        if self.unreadable > 0 {
+            more.push_str(&format!(
+                " · {} encrypted or compressed in a way TraceView can't read",
+                plural(self.unreadable as u64, "log is", "logs are")
+            ));
+        }
+        let logs = self.logs.len() - zips;
+        if logs == 0 {
+            return if zips > 0 {
+                format!("{path}{more}")
+            } else {
+                format!("{path} · no .log, .lo_ or .txt files to read here{more}")
+            };
+        }
+        let of_logs = logs;
+        let logs = plural(logs as u64, "log", "logs");
         let waiting = self
             .counts
             .iter()
             .filter(|count| **count == Count::Waiting)
             .count();
         if waiting > 0 {
-            let done = self.logs.len() - waiting;
-            return format!("{path} · {logs}, counting errors in {done} of them so far");
+            let done = of_logs - waiting;
+            return format!("{path} · {logs}, counting errors in {done} of them so far{more}");
         }
         let counted = |wanted: fn(&Counts) -> bool| {
             self.counts
@@ -260,8 +297,31 @@ impl Folder {
         let warnings_only = counted(|counts| counts.errors == 0 && counts.warnings > 0);
         let clean = counted(|counts| counts.errors == 0 && counts.warnings == 0);
         format!(
-            "{path} · {logs}: {with_errors} with errors, {warnings_only} with warnings only, {clean} clean"
+            "{path} · {logs}: {with_errors} with errors, {warnings_only} with warnings only, {clean} clean{more}"
         )
+    }
+
+    /// The names to list the logs by: their file names, and in a zip with
+    /// logs in several folders, which can hold logs of the same name, the
+    /// folder in the zip each is in.
+    fn labels(&self) -> Vec<String> {
+        let folder_of = |log: &LogEntry| log.path.parent().map(Path::to_path_buf);
+        let first = self.logs.first().and_then(folder_of);
+        let several = self.logs.iter().any(|log| folder_of(log) != first);
+        self.logs
+            .iter()
+            .map(|log| {
+                let name = file_name(&log.path);
+                match folder_of(log)
+                    .as_deref()
+                    .and_then(|folder| folder.strip_prefix(&self.path).ok())
+                    .filter(|inner| several && !inner.as_os_str().is_empty())
+                {
+                    Some(inner) => format!("{name} · {}", inner.display()),
+                    None => name,
+                }
+            })
+            .collect()
     }
 
     /// The logs in the order to list them, as indexes into `logs`. Logs not
@@ -357,16 +417,27 @@ impl Home {
         self.folder.as_ref().map(|folder| folder.path.as_path())
     }
 
-    /// Lists a folder's logs and starts counting their errors, reading them
-    /// with `formats` as tabs would.
+    /// The folder that Back goes to from a zip that was opened there.
+    pub fn came_from(&self) -> Option<PathBuf> {
+        self.folder.as_ref()?.from.clone()
+    }
+
+    /// Lists a folder's or zip's logs and starts counting their errors,
+    /// reading them with `formats` as tabs would.
     pub fn show_folder(&mut self, path: PathBuf, formats: Vec<Arc<CustomFormat>>, waker: &Waker) {
+        let from = self
+            .folder()
+            .filter(|shown| zipped::is_zip(&path) && path.parent() == Some(shown))
+            .map(Path::to_path_buf);
         self.folder = Some(Folder {
+            from,
             listing: Some(FolderJob::start(path.clone(), waker)),
             path,
             logs: Vec::new(),
             counts: Vec::new(),
             counting: None,
             formats,
+            unreadable: 0,
             problem: None,
         });
         self.list = ListView::default();
@@ -393,8 +464,15 @@ impl Home {
         if let Some(outcome) = folder.listing.as_ref().and_then(FolderJob::poll) {
             folder.listing = None;
             match outcome {
-                Ok(logs) => {
-                    folder.counts = vec![Count::Waiting; logs.len()];
+                Ok(Listing { logs, unreadable }) => {
+                    folder.unreadable = unreadable;
+                    folder.counts = logs
+                        .iter()
+                        .map(|log| match zipped::is_zip(&log.path) {
+                            true => Count::NotCounted,
+                            false => Count::Waiting,
+                        })
+                        .collect();
                     folder.counting = Some(CountJob::start(&logs, folder.formats.clone(), waker));
                     folder.logs = logs;
                 }
@@ -523,8 +601,12 @@ impl Home {
                 targets = folder
                     .logs
                     .iter()
-                    .map(|log| Choice::Open(log.path.clone()))
+                    .map(|log| match zipped::is_zip(&log.path) {
+                        true => Choice::Folder(log.path.clone()),
+                        false => Choice::Open(log.path.clone()),
+                    })
                     .collect();
+                let labels = folder.labels();
                 for index in folder.order(self.sort) {
                     let (log, count) = (&folder.logs[index], folder.counts[index]);
                     let size = readable_size(log.size);
@@ -546,7 +628,7 @@ impl Home {
                         Count::Counted(_) => theme.histogram_info,
                         Count::Waiting | Count::NotCounted => theme.sidebar_background,
                     };
-                    let entry = ListItem::entry(&file_name(&log.path), &detail, index as u32)
+                    let entry = ListItem::entry(&labels[index], &detail, index as u32)
                         .with_swatch(swatch)
                         .with_cells(folder_cells(count, &size, &written));
                     items.push(entry);
@@ -1069,6 +1151,7 @@ mod tests {
     fn counted_folder(logs: &[(&str, u64, u64)]) -> Home {
         let folder = Folder {
             path: PathBuf::from(r"C:\Logs"),
+            from: None,
             listing: None,
             logs: logs
                 .iter()
@@ -1090,6 +1173,7 @@ mod tests {
                 .collect(),
             counting: None,
             formats: Vec::new(),
+            unreadable: 0,
             problem: None,
         };
         let mut home = Home {
