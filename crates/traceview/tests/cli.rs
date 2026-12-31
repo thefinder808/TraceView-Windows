@@ -2814,7 +2814,7 @@ fn agent_summaries_keep_different_codes_apart() {
         .unwrap_or_else(|| panic!("{lines:#?}"));
     assert_eq!(
         lines[failed],
-        "3 ERROR 2026-10-21T10:00:00 AppEnforce.log:31 | Install failed with hr = 0x80070005 \
+        "3 ERR 2026-10-21T10:00:00 AppEnforce.log:31 | Install failed with hr = 0x80070005 \
          [codes: 0x80070005 x2, 0x80070002 x1]"
     );
     assert!(
