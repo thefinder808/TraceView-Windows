@@ -166,7 +166,8 @@ struct Opened {
 }
 
 pub struct Opening {
-    size: u64,
+    /// The logs' size, 0 until it's known.
+    size: Arc<AtomicU64>,
     bytes_done: Arc<AtomicU64>,
     result: Receiver<io::Result<Opened>>,
 }
@@ -388,19 +389,23 @@ impl Tab {
     /// Opens one log, or merges several, reading each with a custom format if
     /// one suits it.
     pub fn open(paths: Vec<PathBuf>, formats: Vec<Arc<CustomFormat>>, waker: &Waker) -> Self {
-        // Event logs count events read, not bytes, and only a few bytes of a
-        // crash dump are read, so they're left out.
-        let size = paths
-            .iter()
-            .filter(|path| events::source(path).is_none() && !dumps::is_dump(path))
-            .map(|path| std::fs::metadata(path).map_or(0, |metadata| metadata.len()))
-            .sum();
+        let size = Arc::new(AtomicU64::new(0));
+        let open_size = size.clone();
         let bytes_done = Arc::new(AtomicU64::new(0));
         let (sender, result) = channel();
         let (open_paths, progress, open_waker) = (paths.clone(), bytes_done.clone(), waker.clone());
         let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let open_finished = finished.clone();
         std::thread::spawn(move || {
+            // Asked for here, as a slow share can keep even this waiting. Event
+            // logs count events read, not bytes, and only a few bytes of a
+            // crash dump are read, so they're left out.
+            let total = open_paths
+                .iter()
+                .filter(|path| events::source(path).is_none() && !dumps::is_dump(path))
+                .map(|path| std::fs::metadata(path).map_or(0, |metadata| metadata.len()))
+                .sum();
+            open_size.store(total, Ordering::Relaxed);
             let opened = open_logs(&open_paths, &formats, &progress);
             open_finished.store(true, Ordering::Release);
             let _ = sender.send(opened);
@@ -1405,7 +1410,7 @@ impl Tab {
     pub fn status_sides(&self) -> (String, String) {
         let document = match &self.content {
             // An event log counts its events. A crash dump has none to count.
-            Content::Opening(opening) if opening.size == 0 => {
+            Content::Opening(opening) if opening.size.load(Ordering::Relaxed) == 0 => {
                 let events = opening.bytes_done.load(Ordering::Relaxed) as usize;
                 let reading = match events {
                     0 => format!("Reading {}", self.title()),
@@ -1414,12 +1419,9 @@ impl Tab {
                 return (reading, String::new());
             }
             Content::Opening(opening) => {
-                let done = opening.bytes_done.load(Ordering::Relaxed).min(opening.size);
-                let indexing = format!(
-                    "Indexing {}: {}%",
-                    self.title(),
-                    done * 100 / opening.size.max(1)
-                );
+                let size = opening.size.load(Ordering::Relaxed);
+                let done = opening.bytes_done.load(Ordering::Relaxed).min(size);
+                let indexing = format!("Indexing {}: {}%", self.title(), done * 100 / size.max(1));
                 return (indexing, String::new());
             }
             Content::Failed(message) => return (message.clone(), String::new()),

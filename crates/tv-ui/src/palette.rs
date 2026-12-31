@@ -270,6 +270,8 @@ pub struct Palette {
     /// What the palette is for, named in a tag above the field, as in Hide
     /// rows starting with. The everyday palette has none.
     title: Option<String>,
+    /// Lists matches in the items' own order, rather than best first.
+    keeps_order: bool,
     field: TextField,
     items: Vec<PaletteItem>,
     /// The items matching the query, best first.
@@ -296,6 +298,13 @@ impl Palette {
     /// tag away.
     pub fn set_title(&mut self, title: Option<&str>) {
         self.title = title.map(str::to_string);
+    }
+
+    /// Lists matches in the order the items were given, for a list whose first
+    /// item is the likeliest choice.
+    pub fn keep_order(&mut self) {
+        self.keeps_order = true;
+        self.refilter();
     }
 
     /// What the palette is for, if it says.
@@ -354,7 +363,7 @@ impl Palette {
                 })
             })
             .collect();
-        if query.chars().any(|character| !character.is_whitespace()) {
+        if !self.keeps_order && query.chars().any(|character| !character.is_whitespace()) {
             // Best first. A tie goes to the shorter label, then to the original order.
             let items = &self.items;
             found.sort_by(|(first_score, first), (second_score, second)| {

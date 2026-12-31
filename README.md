@@ -76,6 +76,7 @@ The start page opens recent logs and folders, and this PC's usual log folders, s
 | Ctrl+Shift+C | Copy only the selected rows' messages |
 | Ctrl+O | Open logs, each in its own tab |
 | Ctrl+Shift+O | Open a folder, such as one of logs copied from another PC. Its logs are listed with their errors and warnings, and a click opens one. Dropping a folder does the same |
+| Ctrl+Shift+P | Open another PC's logs by its name, such as `PC-1842`, or `PC-1842 updates` for one set of logs |
 | Ctrl+Tab, Ctrl+1-9, Ctrl+W | Switch tabs, close a tab |
 | Ctrl+F, F3, Shift+F3 | Find, and move between matches, as the ▲ and ▼ buttons beside Find do. The × in the box clears it |
 | Ctrl+Shift+F | Filter, as in `failed level:warning component:PolicyAgent` or `/regex/`. The × in the box clears it, showing every row again |
@@ -103,6 +104,7 @@ Every shortcut here can be changed, and any command can be given one, in Tools >
 - **Logs TraceView doesn't know** can be taught to it in Tools > Log formats, with a regex whose named groups say where the time, level, component, thread, source and message are.
 - **Layouts:** View > Layout: CMTrace hides everything but the grid and details pane, and Layout: Everything shows every pane. View > Save layout as... names the panes you have open, to switch back to later.
 - **Themes:** View > Edit theme changes any color of the theme in use, with the window recoloring as you type. Editing a built-in theme makes a copy, saved as a small file in the `themes` folder. Copy a file into that folder to share a theme.
+- **Another PC's logs:** File > Open computer... takes a PC's name and offers its usual log folders, over its `c$` share, and the same sets of logs `--logs` reads, each log in a tab. You need to be an administrator on that PC, as for opening `c$` in Explorer. The start page lists the PCs opened lately.
 - **Tabs or windows:** a log opened from Explorer or a shell opens as a tab in the window you already have. To give each its own window, uncheck Tools > Open logs as tabs in one window. Starting TraceView from the Start menu always opens a new window. A window running as administrator and one that isn't never share logs, as they may not reach the same drives.
 - **Double-clicking `.log` files:** [Installing](#installing) offers TraceView for `.log`, `.lo_` and `.evtx` files and opens Windows' Default apps page to choose it. Tools > Use TraceView for .log files... does just that part, for the installed copy if there is one.
 
