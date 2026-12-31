@@ -138,7 +138,7 @@ Both take several logs, or a folder, which means the logs directly in it, or in 
 
 A time can also be a span back from now, as `--from 7d`, `12h` or `30m`, which is read as this PC's time then, and output names that time. It counts back from this PC's clock, not from when logs were collected, so for logs gathered days ago, use `--last` or give a date. The filter box takes it too, as `from:7d`.
 
-`--last 24h` reads only the last 24 hours the logs cover, counted back from the newest entry in the logs read, for `query`, `summarize` and `trace`. So a zip collected last week gives the same rows whenever you read it, and newer logs that `--logs` leaves out don't move it. The output says which range it picked and which log has the newest entry. A row dated more than a day after its log was last written came from a PC whose clock was wrong, so it doesn't count, and the output says so. With `--machines`, each machine counts back from its own newest entry. It can't be combined with `--from` or `--to`:
+`--last 24h` reads only the last 24 hours the logs cover, counted back from the newest entry in the logs read, for `query`, `summarize` and `trace`. So a zip collected last week gives the same rows whenever you read it, and newer logs that `--logs` leaves out don't move it. The output says which range it picked and which log has the newest entry. A row dated more than a day after its log was last written came from a PC whose clock was wrong, so it doesn't count, and the output says so, as it does for rows with no time at all. With `--machines`, each machine counts back from its own newest entry. It can't be combined with `--from` or `--to`:
 
 ```powershell
 .\traceview.exe summarize C:\Logs\Support_1.zip --last 24h --format lines
@@ -153,7 +153,7 @@ A time can also be a span back from now, as `--from 7d`, `12h` or `30m`, which i
 | `intune` | IntuneManagementExtension, AgentExecutor, AppWorkload |
 | `client` | ClientIDManagerStartup, LocationServices, ClientLocation, CcmExec, CcmMessaging |
 | `osd` | smsts |
-| `office` | Microsoft 365 Apps' install and update logs, from Click-to-Run, which names them after the PC and time, as in `PC-1842-20261111-1324.log` in `C:\Windows\Temp` |
+| `office` | Microsoft 365 Apps' install and update logs, from Click-to-Run, which names them after the PC and time, as in `PC-1842-20261111-1324.log`. They're in `C:\Windows\Temp`, or the `%TEMP%` of someone who started an update |
 
 Names and sets can be mixed, as in `--logs updates,PolicyAgent`. A log named directly is always read. With `--machines`, a machine with none of them is skipped, and says so:
 
