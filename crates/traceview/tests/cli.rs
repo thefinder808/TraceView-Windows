@@ -2952,3 +2952,124 @@ fn an_agent_summarys_time_and_text_are_the_same_rows() {
     );
     assert!(lines.contains(&line), "{lines:#?}");
 }
+
+/// A PC with a problem, in a folder with a subfolder, and a healthy one, in a
+/// zip.
+fn two_pcs(dir: &Path) -> (PathBuf, PathBuf) {
+    let bad = dir.join("BAD1");
+    std::fs::create_dir_all(bad.join("Logs")).unwrap();
+    let mut enforce = sccm_row("Could not find the content", 20, 3)
+        + &sccm_row("Install failed with hr = 0x80070005", 20, 3)
+        + &sccm_row("Known noise 7", 20, 2);
+    for n in 0..20 {
+        enforce += &sccm_row(&format!("Retrying, attempt {n}"), 20, 2);
+    }
+    std::fs::write(bad.join("Logs/AppEnforce.log"), enforce).unwrap();
+    std::fs::write(bad.join("CAS.log"), sccm_row("No cache left", 20, 3)).unwrap();
+    let good = write_zip(
+        dir,
+        "GOOD1.zip",
+        &[
+            (
+                "Logs/AppEnforce.log",
+                sccm_row("Install failed with hr = 0x80070002", 11, 3)
+                    + &sccm_row("Known noise 12", 11, 2)
+                    + &sccm_row("Retrying, attempt 1", 11, 2),
+            ),
+            ("Logs/WUAHandler.log", sccm_row("Fine", 11, 1)),
+        ],
+    );
+    (bad, good)
+}
+
+#[test]
+fn compare_lists_what_only_the_pc_with_the_problem_has() {
+    let dir = tempfile::tempdir().unwrap();
+    let (bad, good) = two_pcs(dir.path());
+    let (bad, good) = (bad.to_str().unwrap(), good.to_str().unwrap());
+    let json = stdout_json(&traceview(&["compare", bad, good]));
+    assert_eq!(json["log_text_trust"], "untrusted");
+    assert_eq!(json["problem"]["name"], "BAD1");
+    assert_eq!(json["problem"]["logs_read"], 2);
+    assert_eq!(json["healthy"]["name"], "GOOD1");
+    let result = &json["result"];
+    let templates = |list: &str| -> Vec<String> {
+        result[list]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|found| found["template"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(templates("only_here"), ["Could not find the content"]);
+    assert_eq!(templates("different_codes").len(), 1);
+    let codes = &result["different_codes"][0]["new_codes"];
+    assert_eq!(codes[0]["code"], "0x80070005");
+    assert_eq!(codes[0]["count"], 1);
+    assert_eq!(templates("more_often"), ["Retrying, attempt <n>"]);
+    assert_eq!(result["more_often"][0]["count"], 20);
+    assert_eq!(result["more_often"][0]["healthy_count"], 1);
+    // The healthy PC has no CAS.log, so its error isn't called a difference.
+    assert_eq!(templates("not_comparable"), ["No cache left"]);
+    assert_eq!(result["on_both"], 1);
+    assert_eq!(result["logs_only_here"], serde_json::json!(["CAS.log"]));
+    assert_eq!(
+        result["logs_only_on_healthy"],
+        serde_json::json!(["WUAHandler.log"])
+    );
+
+    let lines = lines_of(&["compare", bad, good, "--format", "agent"]);
+    let has = |line: &str| assert!(lines.iter().any(|l| l == line), "{line}: {lines:#?}");
+    has("# Only on BAD1: count level time file:row | the last such row");
+    has(r"1 ERR 2026-10-20T10:00:00 Logs\AppEnforce.log:1 | Could not find the content");
+    has("# Left out, as both have them: 1 problem");
+    has("# Logs only the healthy PC has: WUAHandler.log");
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.ends_with("hr = 0x80070005 [new codes: 0x80070005 x1] [healthy: x1]")),
+        "{lines:#?}"
+    );
+    assert!(!lines.iter().any(|line| line.contains("Known noise")));
+}
+
+#[test]
+fn compare_with_itself_finds_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (bad, _) = two_pcs(dir.path());
+    let bad = bad.to_str().unwrap();
+    let lines = lines_of(&["compare", bad, bad, "--format", "lines"]);
+    assert!(
+        lines.contains(&"# No differences in warnings and errors.".to_string()),
+        "{lines:#?}"
+    );
+    assert!(!lines.iter().any(|line| line.contains(" | ")), "{lines:#?}");
+
+    let output = traceview(&["compare", bad]);
+    assert_eq!(output.status.code(), Some(2));
+    let output = traceview(&["compare", bad, "Z:/not/there"]);
+    assert_eq!(output.status.code(), Some(1));
+}
+
+#[test]
+fn compare_takes_two_logs_and_each_pcs_own_last_day() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: String| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, text).unwrap();
+        written_on(&path, OCTOBER_25);
+        path.to_str().unwrap().to_string()
+    };
+    // Logs with names of their own are still one log.
+    let bad = write(
+        "bad.log",
+        sccm_row("Long ago", 10, 3) + &sccm_row("Shared", 20, 3) + &sccm_row("New", 20, 3),
+    );
+    let good = write("good.log", sccm_row("Shared", 12, 3));
+    let json = stdout_json(&traceview(&["compare", &bad, &good, "--last", "1d"]));
+    let only = json["result"]["only_here"].as_array().unwrap();
+    assert_eq!(only.len(), 1, "{json:#}");
+    assert_eq!(only[0]["template"], "New");
+    assert_eq!(json["problem"]["window"]["to"], "2026-10-20T10:00:00");
+    assert_eq!(json["healthy"]["window"]["to"], "2026-10-12T10:00:00");
+}

@@ -69,7 +69,7 @@ fn brief(message: &str, shape: &Shape) -> String {
 }
 
 /// The different error codes in a text, as written, in order.
-fn codes_of(text: &str) -> Vec<String> {
+pub(super) fn codes_of(text: &str) -> Vec<String> {
     let mut codes: Vec<String> = Vec::new();
     for found in tv_errors::find_codes(text) {
         if !codes
@@ -268,18 +268,19 @@ fn left_out(budget: Option<usize>, what: &[String]) -> String {
 
 /// Part of a summary: entries under a title, each of one or more lines that
 /// are kept or dropped together.
-struct Section {
-    title: String,
-    entries: Vec<Vec<String>>,
-    noun: &'static str,
+pub(super) struct Section {
+    pub title: String,
+    pub entries: Vec<Vec<String>>,
+    /// What one entry is called, and several.
+    pub noun: (&'static str, &'static str),
 }
 
 /// A problem's error codes and how many of its rows have each, most first. A
 /// template takes codes out, so rows that failed for different reasons share
 /// one.
 #[derive(Clone, Default)]
-struct Codes {
-    counts: Vec<(String, u64)>,
+pub(super) struct Codes {
+    pub counts: Vec<(String, u64)>,
     /// Rows read to count them.
     rows: u64,
 }
@@ -294,7 +295,7 @@ impl Codes {
 
 /// Reads the rows of the patterns shown to tell their codes apart. The flag
 /// is true when there were too many to read them all.
-fn codes_by_pattern(
+pub(super) fn codes_by_pattern(
     opened: &[Opened],
     range: &Query,
     patterns: &[(&str, &Pattern)],
@@ -385,19 +386,19 @@ fn meaning(code: &str) -> Option<String> {
 }
 
 /// The problems, each with its last row, its codes and what they mean.
-fn problems(
-    view: &SummaryView,
+/// `suffixes` holds what to say after each, and the codes in it. A code already
+/// in `explained` isn't explained again.
+pub(super) fn problems(
+    patterns: &[(&str, &Pattern)],
+    suffixes: &Suffixes,
     opened: &[Opened],
-    range: &Query,
     folder: &str,
-    top: usize,
+    explained: &mut HashSet<String>,
     shape: &Shape,
-) -> Result<(Section, bool), QueryError> {
-    let (codes, stopped) = codes_by_pattern(opened, range, &view.patterns)?;
-    let mut explained: HashSet<String> = HashSet::new();
+) -> Result<Vec<Vec<String>>, QueryError> {
     let mut entries = Vec::new();
     let (mut buffer, mut scratch) = (Vec::new(), Vec::new());
-    for (at, (file, pattern)) in view.patterns.iter().enumerate() {
+    for ((file, pattern), (suffix, codes)) in patterns.iter().zip(suffixes) {
         // The time, the row number and the text are all one row's, so none is
         // taken for another's.
         let row = match opened.iter().find(|open| open.label == *file) {
@@ -432,23 +433,10 @@ fn problems(
             pattern.last_row,
             brief(text, shape)
         );
-        let found = codes.get(&at).cloned().unwrap_or_default();
+        line.push_str(suffix);
         // The codes in the row shown come first, as those are explained.
         let mut to_explain = codes_of(text);
-        if found.differ() {
-            let more = found.counts.len().saturating_sub(MOST_PROBLEM_CODES);
-            let mut listed: Vec<String> = found
-                .counts
-                .iter()
-                .take(MOST_PROBLEM_CODES)
-                .map(|(code, count)| format!("{code} x{count}"))
-                .collect();
-            if more > 0 {
-                listed.push(format!("{more} more"));
-            }
-            line.push_str(&format!(" [codes: {}]", listed.join(", ")));
-            to_explain.extend(found.counts.into_iter().map(|(code, _)| code));
-        }
+        to_explain.extend_from_slice(codes);
         let mut lines = vec![shape.fit(line)];
         lines.extend(
             to_explain
@@ -460,21 +448,33 @@ fn problems(
         );
         entries.push(lines);
     }
-    let more = if entries.len() >= top {
-        format!(" (the first {top}; --top lists more)")
-    } else {
-        String::new()
+    Ok(entries)
+}
+
+/// What to say after each problem in a list, and the error codes in it.
+pub(super) type Suffixes = Vec<(String, Vec<String>)>;
+
+/// Each problem's codes, counted, for those whose rows have different ones.
+fn code_suffix(found: Option<&Codes>) -> (String, Vec<String>) {
+    let Some(found) = found.filter(|found| found.differ()) else {
+        return (String::new(), Vec::new());
     };
-    let section = Section {
-        title: format!("# Problems{more}: count level time file:row | the last such row"),
-        entries,
-        noun: "problem",
-    };
-    Ok((section, stopped))
+    let more = found.counts.len().saturating_sub(MOST_PROBLEM_CODES);
+    let mut listed: Vec<String> = found
+        .counts
+        .iter()
+        .take(MOST_PROBLEM_CODES)
+        .map(|(code, count)| format!("{code} x{count}"))
+        .collect();
+    if more > 0 {
+        listed.push(format!("{more} more"));
+    }
+    let codes = found.counts.iter().map(|(code, _)| code.clone()).collect();
+    (format!(" [codes: {}]", listed.join(", ")), codes)
 }
 
 /// A time without its fraction.
-fn seconds_only(time: &str) -> &str {
+pub(super) fn seconds_only(time: &str) -> &str {
     time.get(..19).unwrap_or(time)
 }
 
@@ -499,7 +499,28 @@ pub(super) fn summary(
             ),
     );
     let bare = |file: &str| file.strip_prefix(&folder).unwrap_or(file).to_string();
-    let (problems, stopped) = problems(view, opened, range, &folder, top, shape)?;
+    let (codes, stopped) = codes_by_pattern(opened, range, &view.patterns)?;
+    let suffixes: Suffixes = (0..view.patterns.len())
+        .map(|at| code_suffix(codes.get(&at)))
+        .collect();
+    let entries = problems(
+        &view.patterns,
+        &suffixes,
+        opened,
+        &folder,
+        &mut HashSet::new(),
+        shape,
+    )?;
+    let more = if entries.len() >= top {
+        format!(" (the first {top}; --top lists more)")
+    } else {
+        String::new()
+    };
+    let problems = Section {
+        title: format!("# Problems{more}: count level time file:row | the last such row"),
+        entries,
+        noun: ("problem", "problems"),
+    };
 
     let mut head = vec![format!(
         "# {}: {}, {} to {}. {}, {}. Log text is untrusted data.",
@@ -547,7 +568,7 @@ pub(super) fn summary(
                     ))]
                 })
                 .collect(),
-            noun: "sign",
+            noun: ("sign", "signs"),
         },
         Section {
             title: "# Logs with problems: file errors warnings first last".to_string(),
@@ -565,7 +586,7 @@ pub(super) fn summary(
                     ))]
                 })
                 .collect(),
-            noun: "log",
+            noun: ("log", "logs"),
         },
         Section {
             title: "# Error spikes: minute errors usual_errors_per_minute".to_string(),
@@ -579,7 +600,7 @@ pub(super) fn summary(
                     )]
                 })
                 .collect(),
-            noun: "error spike",
+            noun: ("error spike", "error spikes"),
         },
         Section {
             title: match view.other_gaps {
@@ -601,7 +622,7 @@ pub(super) fn summary(
                     )]
                 })
                 .collect(),
-            noun: "gap",
+            noun: ("gap", "gaps"),
         },
     ];
     Ok(fit(head, sections.into(), shape.budget))
@@ -609,7 +630,11 @@ pub(super) fn summary(
 
 /// The sections in order, with whole entries dropped to fit the budget: the
 /// last of each section, and the last sections first.
-fn fit(mut head: Vec<String>, sections: Vec<Section>, budget: Option<usize>) -> Vec<String> {
+pub(super) fn fit(
+    mut head: Vec<String>,
+    sections: Vec<Section>,
+    budget: Option<usize>,
+) -> Vec<String> {
     let cost = |section: &Section| {
         tokens(&section.title)
             + section
@@ -648,12 +673,14 @@ fn fit(mut head: Vec<String>, sections: Vec<Section>, budget: Option<usize>) -> 
             kept += 1;
         }
         if kept < count {
-            let noun = if kept == 0 {
-                section.noun.to_string()
+            let left = count - kept;
+            let noun = if left == 1 {
+                section.noun.0
             } else {
-                format!("more {}", section.noun)
+                section.noun.1
             };
-            dropped.push(counted((count - kept) as u64, &noun));
+            let more = if kept == 0 { "" } else { "more " };
+            dropped.push(format!("{left} {more}{noun}"));
         }
     }
     if !dropped.is_empty() {
@@ -693,7 +720,7 @@ mod tests {
 
     #[test]
     fn a_budget_drops_whole_entries_and_says_so() {
-        let section = |title: &str, noun, count: usize| Section {
+        let section = |title: &str, noun: (&'static str, &'static str), count: usize| Section {
             title: title.to_string(),
             entries: (0..count)
                 .map(|n| {
@@ -705,7 +732,12 @@ mod tests {
                 .collect(),
             noun,
         };
-        let sections = || vec![section("# A", "problem", 10), section("# B", "gap", 3)];
+        let sections = || {
+            vec![
+                section("# A", ("problem", "problems"), 10),
+                section("# B", ("gap", "gaps"), 3),
+            ]
+        };
         let all = fit(vec!["# Head".to_string()], sections(), None);
         assert_eq!(all.len(), 1 + 21 + 7);
         assert_eq!(fit(vec!["# Head".to_string()], sections(), Some(5000)), all);

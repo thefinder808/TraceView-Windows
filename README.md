@@ -185,6 +185,14 @@ For logs from many PCs, kept one folder or zip per PC, `summarize --machines` ta
 
 `--rare` turns that around: problems on the fewest machines come first, to find what's unusual rather than the errors every PC logs.
 
+`compare` puts a PC with a problem beside a healthy one, each a folder, a zip or a log. Most warnings and errors turn up on healthy PCs too, so it leaves out the ones both have. It lists those only the first PC has, those on both but with error codes only the first has, and those the first logs far more often: at least ten times, and five times as often per day. Problems in logs the healthy PC doesn't have are listed apart, as there's nothing to compare them with. Patterns are matched by log, level and message, apart from numbers and codes. With `--last`, each PC counts back from its own newest entry:
+
+```powershell
+.\traceview.exe compare C:\Logs\PC-1842.zip C:\Logs\PC-1900.zip --last 7d --format agent
+```
+
+A difference is a lead rather than proof: a PC with the same versions of Windows and the ConfigMgr client compares best.
+
 A summary also lists the longest gaps of a day or more with no rows, which for a folder means no rows in any log, as when a PC was off or asleep for weeks. Rows that `--exclude` leaves out still count, since any row shows the PC was on.
 
 Some ConfigMgr problems are only ever logged as info, so a summary's problem patterns, which are warnings and errors, never show them. `summarize --symptoms` also looks for a few such signs seen in real troubleshooting, such as an update assignment `already in progress state`, and says what each can mean. It's off unless asked for, as some, such as `Total actionable updates = 0`, are common in healthy logs too.
@@ -195,7 +203,7 @@ Some ConfigMgr problems are only ever logged as info, so a summary's problem pat
 
 `--format lines` gives one short line per row instead of JSON, at under half the size, and each row starts with its log and row number, as in `CBS.log:11503`. For a summary, it gives a line per log with problems and per problem pattern, at about a third of the JSON's size.
 
-`--format agent` holds the same in fewer tokens, for an AI agent that pays for each one. It works with `summarize`, `query`, `trace` and `inventory`. Rows are listed under their day, files under the folder they share, and repeats are folded. Threads and fractions of a second are left out. A message over 300 characters is cut, and any error codes in the part left out are named. A summary shows each problem as its last row, with when it was first seen, and when that problem's rows have different error codes, it counts each code and says what it means. The other formats stay as they are. `--budget 1500` keeps the output to about that many tokens, counting three characters to a token. It drops whole entries, the least important first, and says how many it left out, or where the next page starts:
+`--format agent` holds the same in fewer tokens, for an AI agent that pays for each one. It works with `summarize`, `query`, `trace`, `compare` and `inventory`. Rows are listed under their day, files under the folder they share, and repeats are folded. Threads and fractions of a second are left out. A message over 300 characters is cut, and any error codes in the part left out are named. A summary shows each problem as its last row, with when it was first seen, and when that problem's rows have different error codes, it counts each code and says what it means. The other formats stay as they are. `--budget 1500` keeps the output to about that many tokens, counting three characters to a token. It drops whole entries, the least important first, and says how many it left out, or where the next page starts:
 
 ```powershell
 .\traceview.exe summarize C:\Logs\Support_1.zip --last 24h --format agent --budget 1500
