@@ -625,55 +625,75 @@ pub(super) fn summary(
             noun: ("gap", "gaps"),
         },
     ];
-    Ok(fit(head, sections.into(), shape.budget))
+    Ok(fit(head, sections.into(), shape.budget, Spend::InOrder))
 }
 
-/// The sections in order, with whole entries dropped to fit the budget: the
-/// last of each section, and the last sections first.
+/// How a budget is spent on sections that don't all fit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Spend {
+    /// The first sections whole before the next, as they matter most.
+    InOrder,
+    /// An entry of each in turn, as each says something of its own.
+    InTurn,
+}
+
+/// The sections in order, with whole entries dropped from their ends to fit
+/// the budget.
 pub(super) fn fit(
     mut head: Vec<String>,
     sections: Vec<Section>,
     budget: Option<usize>,
+    spend: Spend,
 ) -> Vec<String> {
-    let cost = |section: &Section| {
-        tokens(&section.title)
-            + section
-                .entries
-                .iter()
-                .map(|entry| tokens_in(entry))
-                .sum::<usize>()
-    };
     let sections: Vec<Section> = sections
         .into_iter()
         .filter(|section| !section.entries.is_empty())
         .collect();
+    // A section's title is paid for with its first entry.
+    let cost = |section: &Section, at: usize| {
+        let title = if at == 0 { tokens(&section.title) } else { 0 };
+        title + tokens_in(&section.entries[at])
+    };
+    let all: usize = sections
+        .iter()
+        .flat_map(|section| (0..section.entries.len()).map(|at| cost(section, at)))
+        .sum();
     let room = budget.map(|budget| budget.saturating_sub(tokens_in(&head)));
-    let all: usize = sections.iter().map(cost).sum();
     // With everything fitting, nothing is kept free for saying otherwise.
     let mut room = match room {
         Some(room) if all > room => room.saturating_sub(LEFT_OUT_TOKENS),
         _ => usize::MAX,
     };
+    let mut kept = vec![0; sections.len()];
+    let mut open: std::collections::VecDeque<usize> = (0..sections.len()).collect();
+    while let Some(at) = open.pop_front() {
+        let section = &sections[at];
+        if kept[at] == section.entries.len() {
+            continue;
+        }
+        let cost = cost(section, kept[at]);
+        // The first entry that doesn't fit ends its section, so what's
+        // dropped is always the end.
+        if cost > room {
+            continue;
+        }
+        room -= cost;
+        kept[at] += 1;
+        match spend {
+            Spend::InOrder => open.push_front(at),
+            Spend::InTurn => open.push_back(at),
+        }
+    }
+
     let mut lines = Vec::new();
     let mut dropped = Vec::new();
-    for section in sections {
-        let title = tokens(&section.title);
-        let count = section.entries.len();
-        let mut kept = 0;
-        for entry in section.entries {
-            let cost = tokens_in(&entry) + if kept == 0 { title } else { 0 };
-            if cost > room {
-                break;
-            }
-            room -= cost;
-            if kept == 0 {
-                lines.push(section.title.clone());
-            }
-            lines.extend(entry);
-            kept += 1;
+    for (section, kept) in sections.into_iter().zip(kept) {
+        let left = section.entries.len() - kept;
+        if kept > 0 {
+            lines.push(section.title);
+            lines.extend(section.entries.into_iter().take(kept).flatten());
         }
-        if kept < count {
-            let left = count - kept;
+        if left > 0 {
             let noun = if left == 1 {
                 section.noun.0
             } else {
@@ -738,12 +758,25 @@ mod tests {
                 section("# B", ("gap", "gaps"), 3),
             ]
         };
-        let all = fit(vec!["# Head".to_string()], sections(), None);
+        let all = fit(vec!["# Head".to_string()], sections(), None, Spend::InOrder);
         assert_eq!(all.len(), 1 + 21 + 7);
-        assert_eq!(fit(vec!["# Head".to_string()], sections(), Some(5000)), all);
+        assert_eq!(
+            fit(
+                vec!["# Head".to_string()],
+                sections(),
+                Some(5000),
+                Spend::InOrder
+            ),
+            all
+        );
 
         for budget in [200, 250] {
-            let cut = fit(vec!["# Head".to_string()], sections(), Some(budget));
+            let cut = fit(
+                vec!["# Head".to_string()],
+                sections(),
+                Some(budget),
+                Spend::InOrder,
+            );
             assert!(tokens_in(&cut) <= budget, "{budget}: {cut:?}");
             assert!(cut[1].starts_with(&format!("# Left out to fit --budget {budget}: ")));
             assert!(
@@ -755,8 +788,25 @@ mod tests {
             assert_eq!(starts, parts);
         }
         // Once the first section fits whole, the next gets what's left.
-        let cut = fit(vec!["# Head".to_string()], sections(), Some(300));
+        let cut = fit(
+            vec!["# Head".to_string()],
+            sections(),
+            Some(300),
+            Spend::InOrder,
+        );
         assert_eq!(cut[1], "# Left out to fit --budget 300: 2 more gaps");
+        // In turn, a small budget still shows some of each.
+        let cut = fit(
+            vec!["# Head".to_string()],
+            sections(),
+            Some(200),
+            Spend::InTurn,
+        );
+        assert!(tokens_in(&cut) <= 200);
+        assert!(
+            cut.contains(&"# A".to_string()) && cut.contains(&"# B".to_string()),
+            "{cut:?}"
+        );
     }
 
     #[test]

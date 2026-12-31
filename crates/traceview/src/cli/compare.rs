@@ -7,7 +7,7 @@
 //! The healthy PC is read first, and only what's needed to tell its patterns
 //! apart is kept, so its logs are closed before the other's are opened.
 
-use super::agent::{codes_by_pattern, Codes, Section, Suffixes};
+use super::agent::{codes_by_pattern, Codes, Section, Spend, Suffixes};
 use super::*;
 
 /// How many times as often a problem must be logged on the PC with the problem
@@ -41,29 +41,43 @@ struct Side {
     last_timestamp: Option<String>,
     #[serde(flatten)]
     extent: Extent,
+    /// Logs it has with no rows, or none in the time range, so there's nothing
+    /// in them to compare.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    logs_without_rows: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     skipped: Vec<Skipped>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     notes: Vec<String>,
 }
 
-impl Side {
-    /// The days its rows cover, at least one, for how often it logs something.
-    fn days(&self) -> f64 {
-        let seconds = |time: &Option<String>| {
-            let time = tv_engine::time::parse_user_time(time.as_deref()?.get(..19)?)?;
-            Some(time.seconds)
-        };
-        match (
-            seconds(&self.first_timestamp),
-            seconds(&self.last_timestamp),
-        ) {
-            (Some(first), Some(last)) => {
-                (f64::from(last.saturating_sub(first)) / 86_400.0).max(1.0)
-            }
-            _ => 1.0,
+/// The days each log's rows cover, at least one, by the name it's matched by.
+type Days = HashMap<String, f64>;
+
+/// How many days each log with problems covers. Each has its own, as one log
+/// can go back months and another days. None are given for a log with no times.
+fn days_of(logs: &[LogOverview], single: bool) -> Days {
+    let seconds = |time: &Option<String>| {
+        let time = tv_engine::time::parse_user_time(time.as_deref()?.get(..19)?)?;
+        Some(time.seconds)
+    };
+    let mut spans: HashMap<String, (u32, u32)> = HashMap::new();
+    for log in logs {
+        let times = (seconds(&log.first_timestamp), seconds(&log.last_timestamp));
+        if let (Some(first), Some(last)) = times {
+            let span = spans
+                .entry(log_key(&log.file, single))
+                .or_insert((first, last));
+            *span = (span.0.min(first), span.1.max(last));
         }
     }
+    spans
+        .into_iter()
+        .map(|(log, (first, last))| {
+            let days = f64::from(last.saturating_sub(first)) / 86_400.0;
+            (log, days.max(1.0))
+        })
+        .collect()
 }
 
 /// A side with its logs still open, and its summary.
@@ -74,6 +88,8 @@ struct Read {
     range: Query,
     /// The logs it has, by the names logs are matched by.
     logs: BTreeMap<String, String>,
+    /// Those of them with rows to compare.
+    with_rows: HashSet<String>,
 }
 
 /// A problem that only the PC with the problem has, or has differently.
@@ -103,8 +119,8 @@ struct Comparison {
     different_codes: Vec<Difference>,
     /// Problems both have, logged far more often here.
     more_often: Vec<Difference>,
-    /// Problems in logs the healthy PC doesn't have, so there's nothing to
-    /// compare them with.
+    /// Problems in logs the healthy PC doesn't have, or has no rows in, so
+    /// there's nothing to compare them with.
     not_comparable: Vec<Difference>,
     /// Differences past the most `--top` lists of each kind.
     #[serde(skip_serializing_if = "is_zero")]
@@ -148,6 +164,86 @@ fn matched_name(file: &str) -> (String, String) {
         name
     };
     (name.to_lowercase(), name)
+}
+
+/// The name a log is matched by. Two logs given on their own are taken as the
+/// same log, whatever they're called.
+fn log_key(file: &str, single: bool) -> String {
+    if single {
+        String::new()
+    } else {
+        matched_name(file).0
+    }
+}
+
+/// What differs between PCs without meaning anything: their own names, and the
+/// folders of the people who use them.
+struct Names {
+    pcs: Vec<String>,
+}
+
+/// The shortest PC name looked for, as a shorter one could be part of a word.
+const LEAST_NAME: usize = 4;
+
+impl Names {
+    /// Both PCs' names are looked for on both, so a folder with an ordinary
+    /// name, such as `Logs`, changes nothing.
+    fn new(names: [&str; 2]) -> Self {
+        let mut pcs = Vec::new();
+        for name in names {
+            // Collected zips are often named after the PC and something more,
+            // as in PC-1842_logs.
+            let first = name.split(['_', ' ']).next().unwrap_or(name);
+            for name in [name, first] {
+                if name.len() < LEAST_NAME || !name.contains(|c: char| c.is_alphabetic()) {
+                    continue;
+                }
+                // As a template has it, with its number taken out.
+                let mut template = Vec::new();
+                summary::normalize(name.as_bytes(), &mut template);
+                let name = encoding::display(&template).to_ascii_lowercase();
+                if !pcs.contains(&name) {
+                    pcs.push(name);
+                }
+            }
+        }
+        // Longest first, so one inside another doesn't split it.
+        pcs.sort_by_key(|name| std::cmp::Reverse(name.len()));
+        Self { pcs }
+    }
+
+    /// A template without them, for matching only.
+    fn taken_out_of(&self, template: &str) -> String {
+        // Only ASCII changes case, so places in one are places in the other.
+        let mut text = template.to_ascii_lowercase();
+        for name in &self.pcs {
+            text = text.replace(name.as_str(), "<pc>");
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text.as_str();
+        while let Some(at) = rest.find(r"\users\") {
+            let (before, after) = rest.split_at(at + r"\users\".len());
+            out.push_str(before);
+            let end = after.find(['\\', '"', '\'', '/']).unwrap_or(after.len());
+            out.push_str("<user>");
+            rest = &after[end..];
+        }
+        out.push_str(rest);
+        out
+    }
+}
+
+/// Whether a log has rows in the time range.
+fn has_rows(log: &LogFile, range: &Query) -> Result<bool, QueryError> {
+    if range.from.is_none() && range.to.is_none() {
+        return Ok(log.rows() > 0);
+    }
+    let matcher = Matcher::new(&Query {
+        from: range.from.clone(),
+        to: range.to.clone(),
+        ..Query::default()
+    })?;
+    Ok(!query::matching_rows(log, &matcher, &Control::default())?.is_empty())
 }
 
 /// Reads one PC's logs and summarizes them.
@@ -198,9 +294,23 @@ fn read(
         ));
     }
     notes.extend(summary.excluded.iter().map(Excluded::note));
-    let logs = opened
+    let logs: BTreeMap<String, String> = opened
         .iter()
         .map(|file| matched_name(&file.label))
+        .collect();
+    let mut with_rows = HashSet::new();
+    for file in &opened {
+        let log = matched_name(&file.label).0;
+        if !with_rows.contains(&log)
+            && has_rows(&file.log, &range).map_err(|error| query_failure(&error))?
+        {
+            with_rows.insert(log);
+        }
+    }
+    let logs_without_rows = logs
+        .iter()
+        .filter(|(log, _)| !with_rows.contains(*log))
+        .map(|(_, name)| name.clone())
         .collect();
     Ok(Read {
         side: Side {
@@ -212,6 +322,7 @@ fn read(
             first_timestamp: summary.first_timestamp.clone(),
             last_timestamp: summary.last_timestamp.clone(),
             extent,
+            logs_without_rows,
             skipped,
             notes,
         },
@@ -219,18 +330,17 @@ fn read(
         summary,
         range,
         logs,
+        with_rows,
     })
 }
 
-/// A pattern's log, level and template. Two logs given on their own are taken
-/// as the same log, whatever they're called.
-fn key_of(found: &LogPattern, single: bool) -> Key {
-    let log = if single {
-        String::new()
-    } else {
-        matched_name(&found.file).0
-    };
-    (log, found.pattern.level, found.pattern.template.clone())
+/// A pattern's log, level and template.
+fn key_of(found: &LogPattern, single: bool, names: &Names) -> Key {
+    (
+        log_key(&found.file, single),
+        found.pattern.level,
+        names.taken_out_of(&found.pattern.template),
+    )
 }
 
 fn codes_in_patterns(read: &Read) -> Result<(HashMap<usize, Codes>, bool), Failure> {
@@ -292,15 +402,18 @@ fn compare(
         healthy_name = healthy.display().to_string();
     }
 
+    let names = Names::new([&name_of(problem), &name_of(healthy)]);
     let read_healthy = read(common, healthy, healthy_name, request, shape)?;
     let (codes, healthy_stopped) = codes_in_patterns(&read_healthy)?;
     let mut known: HashMap<Key, Known> = HashMap::new();
     for (at, found) in read_healthy.summary.problem_patterns.iter().enumerate() {
         // Logs of one name in several folders count together.
-        let here = known.entry(key_of(found, single)).or_insert_with(|| Known {
-            count: 0,
-            codes: HashSet::new(),
-        });
+        let here = known
+            .entry(key_of(found, single, &names))
+            .or_insert_with(|| Known {
+                count: 0,
+                codes: HashSet::new(),
+            });
         here.count += found.pattern.count;
         here.codes.extend(
             codes_with_counts(found, codes.get(&at))
@@ -308,9 +421,11 @@ fn compare(
                 .map(|(code, _)| code.to_lowercase()),
         );
     }
+    let healthy_days = days_of(&read_healthy.summary.logs_with_problems, single);
     let Read {
         side: mut healthy,
         logs: healthy_logs,
+        with_rows: healthy_with_rows,
         opened,
         ..
     } = read_healthy;
@@ -340,10 +455,10 @@ fn compare(
         result.logs_only_here = only_in(&here.logs, &healthy_logs);
         result.logs_only_on_healthy = only_in(&healthy_logs, &here.logs);
     }
-    let (days, healthy_days) = (here.side.days(), healthy.days());
+    let days = days_of(&here.summary.logs_with_problems, single);
     let patterns = std::mem::take(&mut here.summary.problem_patterns);
     for (at, found) in patterns.into_iter().enumerate() {
-        let other = known.get(&key_of(&found, single));
+        let other = known.get(&key_of(&found, single, &names));
         let new_codes: Vec<NewCode> = other.map_or_else(Vec::new, |other| {
             codes_with_counts(&found, codes.get(&at))
                 .into_iter()
@@ -352,8 +467,16 @@ fn compare(
                 .collect()
         });
         let often = found.pattern.count;
+        // Without times on both, only the counts can be compared.
+        let log = log_key(&found.file, single);
+        let (days, healthy_days) = match (days.get(&log), healthy_days.get(&log)) {
+            (Some(days), Some(healthy_days)) => (*days, *healthy_days),
+            _ => (1.0, 1.0),
+        };
         let list = match other {
-            None if single || healthy_logs.contains_key(&matched_name(&found.file).0) => {
+            None if healthy_with_rows.contains(&matched_name(&found.file).0)
+                || (single && !healthy_with_rows.is_empty()) =>
+            {
                 &mut result.only_here
             }
             None => &mut result.not_comparable,
@@ -448,7 +571,14 @@ fn side_lines(what: &str, side: &Side) -> Vec<String> {
         counted(side.errors, "error"),
         counted(side.warnings, "warning")
     );
-    agent::head(Some(first), &side.extent, &side.skipped, &side.notes)
+    let mut lines = agent::head(Some(first), &side.extent, &side.skipped, &side.notes);
+    if !side.logs_without_rows.is_empty() {
+        lines.push(format!(
+            "# No rows to compare in: {}",
+            some(&side.logs_without_rows)
+        ));
+    }
+    lines
 }
 
 /// As lines, the likeliest cause first. These are the same with `--format
@@ -480,7 +610,7 @@ fn lines(
         ),
         (
             &result.not_comparable,
-            "In logs the healthy one doesn't have, so not compared".to_string(),
+            "In logs the healthy one doesn't have, or has no rows in, so not compared".to_string(),
             "problem not compared",
             "problems not compared",
         ),
@@ -568,5 +698,24 @@ fn lines(
             noun: (one, many),
         });
     }
-    Ok(agent::fit(head, sections, shape.budget))
+    Ok(agent::fit(head, sections, shape.budget, Spend::InTurn))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pcs_own_name_and_its_peoples_folders_dont_count() {
+        let names = Names::new(["PC-1842_logs", "Healthy"]);
+        let bare = |text: &str| names.taken_out_of(text);
+        assert_eq!(
+            bare(r"PC-<n> could not open C:\Users\Ann\AppData\x.txt"),
+            bare(r"HEALTHY could not open C:\users\bob.b\AppData\x.txt")
+        );
+        assert_eq!(bare(r"in C:\Users\Ann"), r"in c:\users\<user>");
+        assert_eq!(bare("é Ünder pc-<n>"), "é Ünder <pc>");
+        // Too short to tell from part of a word.
+        assert_eq!(Names::new(["PC1", "22"]).taken_out_of("epc1x"), "epc1x");
+    }
 }
