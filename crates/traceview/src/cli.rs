@@ -5,6 +5,10 @@
 //! output it always had. Several are queried as one timeline, merged by time,
 //! and summarized as a list of logs with the worst problems across them.
 
+mod coverage;
+
+use self::coverage::Extent;
+pub use self::coverage::Passed;
 use crate::gui::places;
 use crate::setup;
 use crate::symptoms::{self, Found};
@@ -33,6 +37,7 @@ Usage:
   traceview query <log or folder>... [options]
   traceview summarize <log or folder>... [options]
   traceview trace <id> <log or folder>... [options]
+  traceview inventory <log or folder>... [options]
   traceview lookup <code>
   traceview noise list | add <log> <template> | remove <log> <template>
   traceview install [--yes]
@@ -71,7 +76,9 @@ Choosing logs:
   --logs <list>        Read only these logs from the folders and zips given,
                        with their rotated copies: names, such as
                        WUAHandler,AppEnforce, or sets: updates, apps, intune,
-                       client or osd. Logs named directly are always read
+                       client, osd or office, Microsoft 365 Apps' update logs.
+                       Logs named directly are always read. Output says which
+                       aren't there, or are empty
 
 Query options:
   --text <text>        Find this text, ignoring case
@@ -91,6 +98,12 @@ Query options:
                        PC's clock, such as 7d, 12h or 30m
   --to <time>          End time. A bare date includes that whole day, and a
                        time without seconds that whole minute
+  --last <span>        Only the last 7d, 12h or 30m, counted back from the
+                       newest entry in the logs read, not from now, so logs
+                       collected days ago give the same rows whenever they're
+                       read. With --machines, each machine's own newest entry.
+                       Output gives the range it picked. Rows dated after
+                       their log was last written don't count
   --offset <n>         Skip this many matches
   --limit <n>          Matches per page (default 100, maximum 1000)
   --newest-first       Newest matches first, so --limit 10 gives the last ten
@@ -124,7 +137,7 @@ Query options:
 
 Summarize options:
   --top <n>            Patterns to list (default 20, maximum 200)
-  --from, --to         Summarize only the rows in this time range, as for query
+  --from, --to, --last Summarize only the rows in this time range, as for query
   --exclude <pattern>  Leave out rows matching this, as for query. The summary
                        says how many rows, errors and warnings it left out
   --hide-noise         Leave out the kinds of row hidden as noise in the window,
@@ -163,9 +176,14 @@ Trace follows an ID, such as a deployment, update or job GUID, through logs:
 every row with it, in any case and with or without braces, as one timeline
 across the logs, with each row's log. Runs of the same message from one log,
 apart from its numbers and codes, are folded into one line that says how many.
-It takes query's options, such as --recurse, --from, --to, --first-line and
---limit, and --text to narrow it, but not --count-by, --context,
+It takes query's options, such as --recurse, --from, --to, --last, --first-line
+and --limit, and --text to narrow it, but not --count-by, --context,
 --newest-first or --unless-followed-by. It reads at most 20000 rows.
+
+Inventory lists the logs there are, newest first, with how many rows each has
+and the times they cover, and says what's missing: logs --logs asked for that
+aren't there, empty ones, ones that couldn't be read, and files of other kinds.
+It takes the options for choosing logs, --format, --no-header and --max-width.
 
 Noise lists hide kinds of row, by log name, as the viewer's Hide rows like
 this does, and --hide-noise leaves them out of query, trace and summarize.
@@ -387,6 +405,8 @@ struct Common {
     /// With `--logs`, the only logs read from folders and zips, by name in
     /// lower case without `.log`.
     logs: Option<Vec<String>>,
+    /// With `--last`, the span to read back from the newest entry.
+    last: Option<String>,
     no_cache: bool,
     pretty: bool,
 }
@@ -400,6 +420,7 @@ enum Command {
     /// The ID to follow, and the query that finds it.
     Trace(Common, String, Query, Shape),
     Summarize(Common, usize, Query, Shape),
+    Inventory(Common, Shape),
     Lookup(String, bool),
     Noise(NoiseAction, Form, bool),
     Setup(SetupAction),
@@ -510,7 +531,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
         "noise" => return parse_noise(args),
         "setup" => return parse_setup(args),
         "install" => return parse_install(args),
-        "query" | "summarize" | "trace" => {}
+        "query" | "summarize" | "trace" | "inventory" => {}
         other => return Err(format!("unknown command \"{other}\"")),
     }
 
@@ -523,9 +544,13 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let mut scope = Scope::default();
     let mut unless_followed_by = None;
     let mut logs = None;
+    let mut last = None;
     // A trace takes a query's options, with its ID as the text to find.
     let is_trace = command == "trace";
     let is_query = command == "query" || is_trace;
+    let is_summary = command == "summarize";
+    // An inventory reads no rows, so it takes no options about them.
+    let reads_rows = is_query || is_summary;
 
     while let Some(arg) = args.next() {
         let mut value = |flag: &str| args.next().ok_or_else(|| format!("{flag} needs a value"));
@@ -537,11 +562,20 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             "--with-history" => scope.with_history = true,
             "--recurse" => scope.recurse = true,
             "--logs" => logs = Some(parse_log_names(&value(&arg)?)?),
-            "--from" => query.from = Some(typed_time(value(&arg)?)),
-            "--to" => query.to = Some(typed_time(value(&arg)?)),
-            "--exclude" => query.exclude.push(value(&arg)?),
+            "--from" if reads_rows => query.from = Some(typed_time(value(&arg)?)),
+            "--to" if reads_rows => query.to = Some(typed_time(value(&arg)?)),
+            "--last" if reads_rows => {
+                let span = value(&arg)?;
+                if tv_engine::time::span_seconds(&span).is_none_or(|seconds| seconds == 0) {
+                    return Err(format!(
+                        "--last needs a span, such as 7d, 12h or 30m, not \"{span}\""
+                    ));
+                }
+                last = Some(span);
+            }
+            "--exclude" if reads_rows => query.exclude.push(value(&arg)?),
             "--count-by" if is_query => shape.count_by = Some(parse_count_by(&value(&arg)?)?),
-            "--top" if !is_query => top = parse_number("--top", &value("--top")?)?,
+            "--top" if is_summary => top = parse_number("--top", &value("--top")?)?,
             "--format" => shape.form = parse_form(&value(&arg)?)?,
             "--max-width" => {
                 let width = parse_number(&arg, &value(&arg)?)?;
@@ -550,11 +584,11 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
                 }
                 shape.max_width = Some(width);
             }
-            "--no-examples" => shape.no_examples = true,
-            "--symptoms" if !is_query => shape.symptoms = true,
-            "--machines" if !is_query => shape.machines = true,
-            "--rare" if !is_query => shape.rare = true,
-            "--hide-noise" => shape.hide_noise = true,
+            "--no-examples" if reads_rows => shape.no_examples = true,
+            "--symptoms" if is_summary => shape.symptoms = true,
+            "--machines" if is_summary => shape.machines = true,
+            "--rare" if is_summary => shape.rare = true,
+            "--hide-noise" if reads_rows => shape.hide_noise = true,
             "--newest-first" if is_query => shape.newest_first = true,
             "--fold" if is_query && !is_trace => shape.fold = true,
             "--context" if is_query => {
@@ -563,7 +597,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
                     return Err(format!("--context is at most {MOST_CONTEXT}"));
                 }
             }
-            "--no-header" if is_query => shape.header = false,
+            "--no-header" if !is_summary => shape.header = false,
             "--fields" if is_query => shape.fields = Some(parse_fields(&value(&arg)?)?),
             "--text" | "--regex" if is_query => {
                 let given = value(&arg)?;
@@ -632,6 +666,11 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     if paths.is_empty() {
         return Err("no log file or folder given".to_string());
     }
+    if last.is_some() && (query.from.is_some() || query.to.is_some()) {
+        return Err(
+            "--last picks its own time range, so it can't be given with --from or --to".to_string(),
+        );
+    }
     let shapes_lines = !shape.header || shape.fields.is_some() || shape.max_width.is_some();
     if shapes_lines && shape.form != Form::Lines {
         return Err("--no-header, --fields and --max-width need --format lines".to_string());
@@ -669,6 +708,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
         paths,
         scope,
         logs,
+        last,
         no_cache,
         pretty,
     };
@@ -676,6 +716,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
         Command::Trace(common, id, query, shape)
     } else if is_query {
         Command::Query(common, query, shape, unless_followed_by)
+    } else if !is_summary {
+        Command::Inventory(common, shape)
     } else {
         // A summary uses only the query's time range.
         Command::Summarize(common, top, query, shape)
@@ -758,6 +800,8 @@ struct FileInfo<'a> {
 struct QueryOutput<'a> {
     log_text_trust: &'static str,
     file: FileInfo<'a>,
+    #[serde(flatten)]
+    extent: Extent,
     /// The same as a query of several logs gives, so each row names its log.
     result: MergedResult,
 }
@@ -766,6 +810,8 @@ struct QueryOutput<'a> {
 struct SummaryOutput<'a> {
     log_text_trust: &'static str,
     file: FileInfo<'a>,
+    #[serde(flatten)]
+    extent: Extent,
     result: Summary,
     /// Error codes in the problem patterns' examples, with what Windows says
     /// they mean.
@@ -1027,6 +1073,8 @@ struct MergedResult {
 struct MergedQueryOutput {
     log_text_trust: &'static str,
     logs_read: usize,
+    #[serde(flatten)]
+    extent: Extent,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     skipped: Vec<Skipped>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1090,6 +1138,8 @@ struct LogsSummary {
 struct LogsSummaryOutput {
     log_text_trust: &'static str,
     logs_read: usize,
+    #[serde(flatten)]
+    extent: Extent,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     skipped: Vec<Skipped>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1219,10 +1269,15 @@ impl Listed {
 
 /// The logs in the zips directly in a folder, labeled by their path from
 /// `base`. A zip that can't be read is passed by with a note.
-fn logs_in_zips(folder: &Path, base: &Path, notes: &mut Vec<String>) -> Vec<Listed> {
+fn logs_in_zips(
+    folder: &Path,
+    base: &Path,
+    notes: &mut Vec<String>,
+    passed: &mut Passed,
+) -> Vec<Listed> {
     let mut found = Vec::new();
     for zip in crate::zipped::zips_in(folder) {
-        match crate::zipped::logs_in(&zip, notes) {
+        match crate::zipped::logs_in(&zip, notes, passed) {
             Ok(logs) => found.extend(logs.into_iter().map(|log| Listed::zipped(log, &zip, base))),
             Err(error) => notes.push(format!("Couldn't read {}: {error}", zip.display())),
         }
@@ -1281,6 +1336,7 @@ fn logs_under(
     folder: &Path,
     keep: &dyn Fn(&Path) -> bool,
     notes: &mut Vec<String>,
+    passed: &mut Passed,
 ) -> io::Result<Vec<Listed>> {
     let mut found = Vec::new();
     let mut waiting = std::collections::VecDeque::from([folder.to_path_buf()]);
@@ -1307,7 +1363,7 @@ fn logs_under(
             );
             found.push(Listed::file(log, Some(under)));
         }
-        found.extend(logs_in_zips(&next, folder, notes));
+        found.extend(logs_in_zips(&next, folder, notes, passed));
         waiting.extend(subfolders(&next));
     }
     newest_first(&mut found);
@@ -1340,11 +1396,17 @@ fn expand(
     scope: Scope,
     names: Option<&[String]>,
     notes: &mut Vec<String>,
+    passed: &mut Passed,
 ) -> Result<Vec<Input>, Failure> {
     let mut inputs = Vec::new();
     let mut seen = HashSet::new();
+    let left_out = std::cell::RefCell::new(HashSet::new());
     let named = |path: &Path| {
-        names.is_none_or(|names| names.binary_search(&log_kind(&file_name_of(path))).is_ok())
+        let is_named = names.is_none_or(|names| coverage::is_named(names, &file_name_of(path)));
+        if !is_named {
+            left_out.borrow_mut().insert(path.to_path_buf());
+        }
+        is_named
     };
     for path in paths {
         let is_zip = crate::zipped::is_zip(path) && !path.is_dir();
@@ -1353,13 +1415,13 @@ fn expand(
             let mut logs: Vec<Listed> = if is_zip {
                 // A zip is read like a folder, with all its folders.
                 let base = path.parent().unwrap_or(Path::new(""));
-                crate::zipped::logs_in(path, notes)
+                crate::zipped::logs_in(path, notes, passed)
                     .map_err(|error| io_failure(path, &error))?
                     .into_iter()
                     .map(|log| Listed::zipped(log, path, base))
                     .collect()
             } else if scope.recurse {
-                logs_under(path, &named, notes).map_err(|error| io_failure(path, &error))?
+                logs_under(path, &named, notes, passed).map_err(|error| io_failure(path, &error))?
             } else {
                 let skipped = subfolders(path);
                 if !skipped.is_empty() {
@@ -1385,7 +1447,7 @@ fn expand(
                     .into_iter()
                     .map(|log| Listed::file(log, None))
                     .collect();
-                let zipped = logs_in_zips(path, path, notes);
+                let zipped = logs_in_zips(path, path, notes, passed);
                 if !zipped.is_empty() {
                     logs.extend(zipped);
                     newest_first(&mut logs);
@@ -1440,6 +1502,7 @@ fn expand(
             }
         }
     }
+    passed.left_out.extend(left_out.into_inner());
     if inputs.is_empty() {
         let message = match names {
             Some(names) => format!(
@@ -1447,7 +1510,13 @@ fn expand(
                 names.join(", "),
                 places::LOG_SETS.map(|(set, _)| set).join(", ")
             ),
-            None => "found no .log, .lo_ or .txt files in the folders or zips given".to_string(),
+            None => {
+                let none = "found no .log, .lo_ or .txt files in the folders or zips given";
+                match passed.note() {
+                    Some(note) => format!("{none}. {note}"),
+                    None => none.to_string(),
+                }
+            }
         };
         return Err(("no_logs", message));
     }
@@ -1494,6 +1563,8 @@ fn labels(inputs: &[Input]) -> Vec<String> {
 
 struct Opened {
     label: String,
+    /// When the file was last written, if that's known.
+    modified: Option<std::time::SystemTime>,
     log: LogFile,
 }
 
@@ -1517,7 +1588,11 @@ fn open_all(inputs: &[Input], no_cache: bool) -> Result<(Vec<Opened>, Vec<Skippe
             None => open_log(&input.path, no_cache, &formats),
         };
         match log {
-            Ok((log, _)) => opened.push(Opened { label, log }),
+            Ok((log, _)) => opened.push(Opened {
+                label,
+                modified: coverage::modified(input),
+                log,
+            }),
             Err(failure) if !input.listed => return Err(failure),
             Err((code, message)) => skipped.push(Skipped {
                 file: label,
@@ -1876,6 +1951,7 @@ struct SummaryView<'a> {
     patterns: Vec<(&'a str, &'a Pattern)>,
     spikes: &'a [Spike],
     codes: &'a [CodeInfo],
+    extent: &'a Extent,
     notes: Vec<String>,
 }
 
@@ -1894,6 +1970,7 @@ fn summary_lines(view: &SummaryView, shape: &Shape) -> Vec<String> {
         counted(view.levels.error + view.levels.critical, "error"),
         counted(view.levels.warning, "warning")
     )];
+    lines.extend(view.extent.lines());
     lines.extend(view.notes.iter().map(|note| format!("# {note}")));
     if !view.logs.is_empty() {
         lines.push(
@@ -2053,6 +2130,8 @@ struct CountResult {
 struct CountOutput {
     log_text_trust: &'static str,
     logs_read: usize,
+    #[serde(flatten)]
+    extent: Extent,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     skipped: Vec<Skipped>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -2293,12 +2372,17 @@ fn run_count(
     unless_followed_by: Option<&str>,
     by: CountBy,
     shape: &Shape,
-    mut notes: Vec<String>,
+    (mut notes, missing): (Vec<String>, Vec<String>),
 ) -> ExitCode {
     let (opened, skipped) = match open_all(inputs, common.no_cache) {
         Ok(opened) => opened,
         Err(failure) => return fail(failure),
     };
+    let (request, extent) = match coverage::cover(common, request, &opened, missing) {
+        Ok(covered) => covered,
+        Err(failure) => return fail(failure),
+    };
+    let request = &request;
     let examples = !shape.no_examples;
     let result = match count_matches(
         &opened,
@@ -2331,6 +2415,7 @@ fn run_count(
                 unless_words(unless_followed_by),
                 result.count_by
             ));
+            lines.extend(extent.lines());
             lines.extend(
                 skipped
                     .iter()
@@ -2363,6 +2448,7 @@ fn run_count(
         &CountOutput {
             log_text_trust: LOG_TEXT_TRUST,
             logs_read: opened.len(),
+            extent,
             skipped,
             notes,
             result,
@@ -2378,15 +2464,22 @@ fn run_query(
     unless_followed_by: Option<&str>,
 ) -> ExitCode {
     let mut notes = Vec::new();
+    let mut passed = Passed::default();
     let inputs = match expand(
         &common.paths,
         common.scope,
         common.logs.as_deref(),
         &mut notes,
+        &mut passed,
     ) {
         Ok(inputs) => inputs,
         Err(failure) => return fail(failure),
     };
+    let missing = coverage::missing_logs(common.logs.as_deref(), &inputs, &passed);
+    // With --logs, the other files there were left out on purpose.
+    if common.logs.is_none() {
+        notes.extend(passed.note());
+    }
     let lists = match noise_lists(shape) {
         Ok(lists) => lists,
         Err(failure) => return fail(failure),
@@ -2404,16 +2497,21 @@ fn run_query(
             unless_followed_by,
             by,
             shape,
-            notes,
+            (notes, missing),
         );
     }
     if just_one(&inputs) {
-        return query_one(common, &inputs[0].path, request, shape, unless_followed_by);
+        return query_one(common, &inputs, request, shape, unless_followed_by, missing);
     }
     let (opened, skipped) = match open_all(&inputs, common.no_cache) {
         Ok(opened) => opened,
         Err(failure) => return fail(failure),
     };
+    let (request, extent) = match coverage::cover(common, request, &opened, missing) {
+        Ok(covered) => covered,
+        Err(failure) => return fail(failure),
+    };
+    let request = &request;
     let result = match merged_query(&opened, request, unless_followed_by, shape) {
         Ok(result) => result,
         Err(error) => return fail(query_failure(&error)),
@@ -2425,6 +2523,7 @@ fn run_query(
                 &format!("{} logs merged by time", opened.len()),
                 &result,
             ));
+            lines.extend(extent.lines());
             lines.extend(
                 skipped
                     .iter()
@@ -2439,6 +2538,7 @@ fn run_query(
         &MergedQueryOutput {
             log_text_trust: LOG_TEXT_TRUST,
             logs_read: opened.len(),
+            extent,
             skipped,
             notes,
             result,
@@ -2449,19 +2549,27 @@ fn run_query(
 
 fn query_one(
     common: &Common,
-    path: &Path,
+    inputs: &[Input],
     request: &Query,
     shape: &Shape,
     unless_followed_by: Option<&str>,
+    missing: Vec<String>,
 ) -> ExitCode {
+    let path = &inputs[0].path;
     let (log, stats) = match open_log(path, common.no_cache, &crate::gui::saved_formats()) {
         Ok(opened) => opened,
         Err(failure) => return fail(failure),
     };
     let opened = [Opened {
         label: file_name_of(path),
+        modified: coverage::modified(&inputs[0]),
         log,
     }];
+    let (request, extent) = match coverage::cover(common, request, &opened, missing) {
+        Ok(covered) => covered,
+        Err(failure) => return fail(failure),
+    };
+    let request = &request;
     let result = match merged_query(&opened, request, unless_followed_by, shape) {
         Ok(result) => result,
         Err(error) => return fail(query_failure(&error)),
@@ -2471,6 +2579,7 @@ fn query_one(
         let mut lines = Vec::new();
         if shape.header {
             lines.push(header_line(&log.path().display().to_string(), &result));
+            lines.extend(extent.lines());
         }
         lines.extend(row_lines(&result.rows, shape));
         return finish(write_lines(&lines));
@@ -2479,6 +2588,7 @@ fn query_one(
         &QueryOutput {
             log_text_trust: LOG_TEXT_TRUST,
             file: file_info(log, &stats),
+            extent,
             result,
         },
         common.pretty,
@@ -2546,6 +2656,8 @@ struct TraceResult {
 struct TraceOutput {
     log_text_trust: &'static str,
     logs_read: usize,
+    #[serde(flatten)]
+    extent: Extent,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     skipped: Vec<Skipped>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -2702,15 +2814,22 @@ fn trace(
 
 fn run_trace(common: &Common, id: &str, request: &Query, shape: &Shape) -> ExitCode {
     let mut notes = Vec::new();
+    let mut passed = Passed::default();
     let inputs = match expand(
         &common.paths,
         common.scope,
         common.logs.as_deref(),
         &mut notes,
+        &mut passed,
     ) {
         Ok(inputs) => inputs,
         Err(failure) => return fail(failure),
     };
+    let missing = coverage::missing_logs(common.logs.as_deref(), &inputs, &passed);
+    // With --logs, the other files there were left out on purpose.
+    if common.logs.is_none() {
+        notes.extend(passed.note());
+    }
     let lists = match noise_lists(shape) {
         Ok(lists) => lists,
         Err(failure) => return fail(failure),
@@ -2724,6 +2843,11 @@ fn run_trace(common: &Common, id: &str, request: &Query, shape: &Shape) -> ExitC
         Ok(opened) => opened,
         Err(failure) => return fail(failure),
     };
+    let (request, extent) = match coverage::cover(common, request, &opened, missing) {
+        Ok(covered) => covered,
+        Err(failure) => return fail(failure),
+    };
+    let request = &request;
     let result = match trace(&opened, id, request, &mut notes) {
         Ok(result) => result,
         Err(error) => return fail(query_failure(&error)),
@@ -2771,6 +2895,7 @@ fn run_trace(common: &Common, id: &str, request: &Query, shape: &Shape) -> ExitC
                     .collect();
                 lines.push(shape.fit(format!("# In: {}", found.join(", "))));
             }
+            lines.extend(extent.lines());
             lines.extend(
                 skipped
                     .iter()
@@ -2790,6 +2915,7 @@ fn run_trace(common: &Common, id: &str, request: &Query, shape: &Shape) -> ExitC
         &TraceOutput {
             log_text_trust: LOG_TEXT_TRUST,
             logs_read: opened.len(),
+            extent,
             skipped,
             notes,
             result,
@@ -3088,15 +3214,22 @@ fn run_summarize(common: &Common, top: usize, range: &Query, shape: &Shape) -> E
         return run_machines(common, top, range, shape);
     }
     let mut notes = Vec::new();
+    let mut passed = Passed::default();
     let inputs = match expand(
         &common.paths,
         common.scope,
         common.logs.as_deref(),
         &mut notes,
+        &mut passed,
     ) {
         Ok(inputs) => inputs,
         Err(failure) => return fail(failure),
     };
+    let missing = coverage::missing_logs(common.logs.as_deref(), &inputs, &passed);
+    // With --logs, the other files there were left out on purpose.
+    if common.logs.is_none() {
+        notes.extend(passed.note());
+    }
     let lists = match noise_lists(shape) {
         Ok(lists) => lists,
         Err(failure) => return fail(failure),
@@ -3107,12 +3240,17 @@ fn run_summarize(common: &Common, top: usize, range: &Query, shape: &Shape) -> E
         inputs.iter().map(|input| input.path.clone()),
     );
     if just_one(&inputs) {
-        return summarize_one(common, &inputs[0].path, top, range, shape);
+        return summarize_one(common, &inputs, top, range, shape, missing);
     }
     let (opened, skipped) = match open_all(&inputs, common.no_cache) {
         Ok(opened) => opened,
         Err(failure) => return fail(failure),
     };
+    let (range, extent) = match coverage::cover(common, range, &opened, missing) {
+        Ok(covered) => covered,
+        Err(failure) => return fail(failure),
+    };
+    let range = &range;
     let mut result = match summarize_logs(&opened, top, top.min(summary::MAX_TOP), range) {
         Ok(result) => result,
         Err(error) => return fail(query_failure(&error)),
@@ -3164,6 +3302,7 @@ fn run_summarize(common: &Common, top: usize, range: &Query, shape: &Shape) -> E
                 .collect(),
             spikes: &[],
             codes: &result.codes,
+            extent: &extent,
             notes,
         };
         return finish(write_lines(&summary_lines(&view, shape)));
@@ -3177,6 +3316,7 @@ fn run_summarize(common: &Common, top: usize, range: &Query, shape: &Shape) -> E
         &LogsSummaryOutput {
             log_text_trust: LOG_TEXT_TRUST,
             logs_read: opened.len(),
+            extent,
             skipped,
             notes,
             result,
@@ -3188,21 +3328,34 @@ fn run_summarize(common: &Common, top: usize, range: &Query, shape: &Shape) -> E
 
 fn summarize_one(
     common: &Common,
-    path: &Path,
+    inputs: &[Input],
     top: usize,
     range: &Query,
     shape: &Shape,
+    missing: Vec<String>,
 ) -> ExitCode {
+    let path = &inputs[0].path;
     let (log, stats) = match open_log(path, common.no_cache, &crate::gui::saved_formats()) {
         Ok(opened) => opened,
         Err(failure) => return fail(failure),
     };
-    let summarized = summary::summarize_matching(&log, top, range, &Control::default())
-        .and_then(|summary| Ok((summary, excluded_in(&[&log], range)?)))
+    let opened = [Opened {
+        label: file_name_of(path),
+        modified: coverage::modified(&inputs[0]),
+        log,
+    }];
+    let (range, extent) = match coverage::cover(common, range, &opened, missing) {
+        Ok(covered) => covered,
+        Err(failure) => return fail(failure),
+    };
+    let range = &range;
+    let log = &opened[0].log;
+    let summarized = summary::summarize_matching(log, top, range, &Control::default())
+        .and_then(|summary| Ok((summary, excluded_in(&[log], range)?)))
         .and_then(|(summary, excluded)| {
             let symptoms = shape
                 .symptoms
-                .then(|| symptoms::find(&[(file_name_of(path), &log)], range))
+                .then(|| symptoms::find(&[(file_name_of(path), log)], range))
                 .transpose()?;
             Ok((summary, excluded, symptoms))
         });
@@ -3235,6 +3388,7 @@ fn summarize_one(
                         .collect(),
                     spikes: &result.error_spikes,
                     codes: &codes,
+                    extent: &extent,
                     notes: excluded.iter().map(Excluded::note).collect(),
                 };
                 return finish(write_lines(&summary_lines(&view, shape)));
@@ -3251,7 +3405,8 @@ fn summarize_one(
             finish(write_json(
                 &SummaryOutput {
                     log_text_trust: LOG_TEXT_TRUST,
-                    file: file_info(&log, &stats),
+                    file: file_info(log, &stats),
+                    extent,
                     result,
                     codes,
                     excluded,
@@ -3506,11 +3661,26 @@ struct MachinesSummary {
     excluded: Option<Excluded>,
 }
 
+/// A log some machines don't have.
+#[derive(Serialize)]
+struct MissingOn {
+    log: String,
+    machines: usize,
+    /// The first few of them.
+    missing_on: Vec<String>,
+}
+
 #[derive(Serialize)]
 struct MachinesOutput {
     log_text_trust: &'static str,
     machines_read: usize,
     logs_read: usize,
+    /// With `--last`, the span read, back from each machine's newest entry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last: Option<String>,
+    /// With `--logs`, the logs asked for that some machines read don't have.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    missing_logs: Vec<MissingOn>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     skipped: Vec<Skipped>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -3641,14 +3811,15 @@ fn machine_inputs(
     scope: Scope,
     names: Option<&[String]>,
     notes: &mut Vec<String>,
+    passed: &mut Passed,
 ) -> Result<Vec<Input>, Failure> {
     if let [path] = paths {
-        return expand(std::slice::from_ref(path), scope, names, notes);
+        return expand(std::slice::from_ref(path), scope, names, notes, passed);
     }
     let mut inputs = Vec::new();
     let mut failures = Vec::new();
     for path in paths {
-        match expand(std::slice::from_ref(path), scope, names, notes) {
+        match expand(std::slice::from_ref(path), scope, names, notes, passed) {
             Ok(found) => inputs.extend(found),
             Err(failure) => failures.push((path, failure)),
         }
@@ -3718,10 +3889,22 @@ fn run_machines(common: &Common, top: usize, range: &Query, shape: &Shape) -> Ex
     // Whether a pattern was first seen once `MOST_PATTERNS` were kept, and
     // so wasn't counted.
     let mut not_counted = false;
+    let mut missing_on: Vec<MissingOn> = Vec::new();
+    // Files of other kinds in all the machines' zips, said once.
+    let mut not_read = Passed::default();
     for (machine, paths) in &machines {
         let mut found_notes = Vec::new();
-        let opened = machine_inputs(paths, scope, common.logs.as_deref(), &mut found_notes)
-            .and_then(|inputs| open_all(&inputs, common.no_cache));
+        let mut passed = Passed::default();
+        let names = common.logs.as_deref();
+        let mut missing = Vec::new();
+        let opened =
+            machine_inputs(paths, scope, names, &mut found_notes, &mut passed).and_then(|inputs| {
+                missing = coverage::missing_logs(names, &inputs, &passed);
+                open_all(&inputs, common.no_cache)
+            });
+        for (kind, files) in passed.other_files {
+            *not_read.other_files.entry(kind).or_default() += files;
+        }
         notes.extend(
             found_notes
                 .into_iter()
@@ -3746,6 +3929,24 @@ fn run_machines(common: &Common, top: usize, range: &Query, shape: &Shape) -> Ex
             range,
             lists.as_ref(),
             opened.iter().map(|file| file.log.path().to_path_buf()),
+        );
+        let (range, extent) = match coverage::cover(common, range, &opened, missing) {
+            Ok(covered) => covered,
+            Err((code, message)) => {
+                skipped.push(Skipped {
+                    file: machine.clone(),
+                    code,
+                    message,
+                });
+                continue;
+            }
+        };
+        let range = &range;
+        notes.extend(
+            extent
+                .notes()
+                .iter()
+                .map(|note| format!("{machine}: {note}")),
         );
         // Every problem pattern on the machine is counted, up to the most
         // a summary lists, not just the ones it would show. One seen once
@@ -3784,6 +3985,23 @@ fn run_machines(common: &Common, top: usize, range: &Query, shape: &Shape) -> Ex
             ));
         }
         machines_read += 1;
+        for log in extent.missing_logs {
+            let at = match missing_on.iter().position(|known| known.log == log) {
+                Some(at) => at,
+                None => {
+                    missing_on.push(MissingOn {
+                        log,
+                        machines: 0,
+                        missing_on: Vec::new(),
+                    });
+                    missing_on.len() - 1
+                }
+            };
+            missing_on[at].machines += 1;
+            if missing_on[at].missing_on.len() < MOST_NAMED {
+                missing_on[at].missing_on.push(machine.clone());
+            }
+        }
         logs_read += opened.len();
         total_rows += summary.total_rows;
         levels.absorb(&summary.levels);
@@ -3859,6 +4077,11 @@ fn run_machines(common: &Common, top: usize, range: &Query, shape: &Shape) -> Ex
         ));
     }
 
+    if common.logs.is_none() {
+        notes.extend(not_read.note());
+    }
+    missing_on.sort_by(|a, b| b.machines.cmp(&a.machines).then(a.log.cmp(&b.log)));
+
     patterns.sort_by(|a, b| {
         let machines = if shape.rare {
             a.machines.cmp(&b.machines)
@@ -3896,6 +4119,8 @@ fn run_machines(common: &Common, top: usize, range: &Query, shape: &Shape) -> Ex
         log_text_trust: LOG_TEXT_TRUST,
         machines_read,
         logs_read,
+        last: common.last.clone(),
+        missing_logs: missing_on,
         skipped,
         notes,
         result: MachinesSummary {
@@ -3964,6 +4189,32 @@ fn machine_lines(output: &MachinesOutput, range: &Query, shape: &Shape) -> Vec<S
         counted(result.levels.error + result.levels.critical, "error"),
         counted(result.levels.warning, "warning")
     )];
+    if let Some(last) = &output.last {
+        lines.push(format!(
+            "# Last {}, back from each machine's own newest entry.",
+            last.trim()
+        ));
+    }
+    if !output.missing_logs.is_empty() {
+        let missing: Vec<String> = output
+            .missing_logs
+            .iter()
+            .map(|missing| {
+                let more = if missing.machines > missing.missing_on.len() {
+                    ", ..."
+                } else {
+                    ""
+                };
+                format!(
+                    "{} on {} ({}{more})",
+                    missing.log,
+                    counted(missing.machines as u64, "machine"),
+                    missing.missing_on.join(", ")
+                )
+            })
+            .collect();
+        lines.push(format!("# Not found: {}", missing.join("; ")));
+    }
     lines.extend(output.notes.iter().map(|note| format!("# Note: {note}")));
     lines.extend(
         output
@@ -4208,6 +4459,7 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
         Command::Summarize(common, top, range, shape) => {
             run_summarize(&common, top, &range, &shape)
         }
+        Command::Inventory(common, shape) => coverage::run_inventory(&common, &shape),
         Command::Lookup(text, pretty) => run_lookup(&text, pretty),
         Command::Noise(action, form, pretty) => run_noise(&action, form, pretty),
         Command::Setup(action) => run_setup(action),
@@ -4305,6 +4557,14 @@ fn run_setup(action: SetupAction) -> ExitCode {
 pub fn is_command(arg: &str) -> bool {
     matches!(
         arg,
-        "query" | "summarize" | "trace" | "lookup" | "noise" | "setup" | "install" | "help"
+        "query"
+            | "summarize"
+            | "trace"
+            | "inventory"
+            | "lookup"
+            | "noise"
+            | "setup"
+            | "install"
+            | "help"
     )
 }

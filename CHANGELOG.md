@@ -10,12 +10,18 @@ Each release's changes, newest first. Versions follow [Semantic Versioning](http
 - File > Open computer... (Ctrl+Shift+P) opens another PC's logs by its name, over its `c$` share. Type `PC-1842` and press Enter for its ConfigMgr client logs, or choose its Intune, CBS or other log folder, or a set, such as `updates` or `apps`, to open each of those logs in a tab and hear which aren't there. A word after the name narrows the list, as in `PC-1842 updates`, and a pasted path such as `\\PC-1842\c$\Temp` opens too. The start page lists recent PCs. Windows signs in as you, and no password is kept.
 - Opening a log on another PC no longer freezes the window while that PC answers, or fails to. The status bar says which PC it's reaching.
 - Logs opened from Explorer or a shell open as tabs in the TraceView window you already have, rather than each in a window of its own. Opening several at once shares one window too. Tools > Open logs as tabs in one window turns this off. Starting TraceView without a log still opens a new window, and a window running as administrator is kept apart from one that isn't.
+- `--last 24h`, for `query`, `summarize` and `trace`, reads the last 24 hours the logs cover, counted back from their newest entry rather than from now, so a zip collected last week gives the same rows whenever it's read. The output says which range it picked. Rows from a PC whose clock was wrong don't count, and each machine has its own range with `--machines`.
+- With `--logs`, the output names the logs asked for that aren't there, and any that are empty, even when no rows match.
+- `traceview inventory <folder or zip>` lists the logs there are, with the times each covers, and what's missing, empty or can't be read.
+- `--logs office` reads Microsoft 365 Apps' install and update logs, which are named after the PC and time. Open computer offers the newest five.
+- Event logs, crash dumps and zips inside a zip, which aren't read, are now mentioned rather than passed by silently.
 - Find starts from what's on screen. A new search goes to the nearest match below, or the nearest above if there's none below, so searching from the end of a log finds its newest match rather than jumping back to its first. F3 and Shift+F3 still step through every match.
 - A log with a filter, or with rows hidden as noise, no longer sometimes jumps to its top as it opens or filters. It happened when the mouse moved at the wrong moment.
 - Indexes of logs of 64 MB or more are rebuilt once, the next time each is opened.
 
 **AI agents**
 
+- The skill mentions `--last`, `inventory` and the `office` set, and tells agents to say when a log is missing.
 - The skill TraceView writes for AI agents says they can read crash dumps.
 
 ## 0.20.0

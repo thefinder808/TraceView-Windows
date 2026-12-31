@@ -2294,7 +2294,7 @@ fn logs_reads_only_the_logs_named_or_in_a_set() {
     assert_eq!(stderr_code(&output), "no_logs");
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(
-        error.contains("(update)") && error.contains("updates, apps, intune, client, osd"),
+        error.contains("(update)") && error.contains("updates, apps, intune, client, osd, office"),
         "{error}"
     );
     let output = traceview(&["query", path, "--logs", " , "]);
@@ -2490,4 +2490,235 @@ fn names_with_dots_and_templates_with_dashes_are_taken_as_given() {
         json["result"]["total_matches"], 1,
         "the device row is hidden"
     );
+}
+
+/// Sets when a log was last written, days after 1970.
+fn written_on(path: &Path, day: u64) {
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(day * 86_400))
+        .unwrap();
+}
+
+/// 25 October 2026, in days after 1970.
+const OCTOBER_25: u64 = 20_751;
+
+#[test]
+fn last_counts_back_from_the_newest_entry_in_the_logs_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let handler = dir.path().join("WUAHandler.log");
+    let rows = [("Old", 10), ("Day before", 19), ("Newest", 20)]
+        .map(|(message, day)| sccm_row(message, day, 3))
+        .concat();
+    std::fs::write(&handler, rows).unwrap();
+    let enforce = dir.path().join("AppEnforce.log");
+    std::fs::write(&enforce, sccm_row("Newer, elsewhere", 24, 3)).unwrap();
+    written_on(&handler, OCTOBER_25);
+    written_on(&enforce, OCTOBER_25);
+    let path = dir.path().to_str().unwrap();
+
+    // Only the logs read count, so a newer one left out doesn't move it.
+    let args = ["query", path, "--logs", "WUAHandler", "--last", "24h"];
+    let json = stdout_json(&traceview(&args));
+    assert_eq!(json["result"]["total_matches"], 2);
+    assert_eq!(json["window"]["last"], "24h");
+    assert_eq!(json["window"]["from"], "2026-10-19T10:00:00");
+    assert_eq!(json["window"]["to"], "2026-10-20T10:00:00");
+    assert_eq!(json["window"]["newest_in"], "WUAHandler.log");
+    assert_eq!(json["window"].get("notes"), None);
+
+    // Filters don't move it either.
+    let json = stdout_json(&traceview(&[&args[..], &["--text", "Old"]].concat()));
+    assert_eq!(json["result"]["total_matches"], 0);
+    assert_eq!(json["window"]["to"], "2026-10-20T10:00:00");
+
+    // Every log together, one log on its own, a summary, a count and a trace.
+    let json = stdout_json(&traceview(&["query", path, "--last", "1d"]));
+    assert_eq!(json["result"]["total_matches"], 1);
+    assert_eq!(json["window"]["newest_in"], "AppEnforce.log");
+    let one = handler.to_str().unwrap();
+    let json = stdout_json(&traceview(&["query", one, "--last", "1d"]));
+    assert_eq!(json["result"]["total_matches"], 2);
+    let json = stdout_json(&traceview(&["summarize", one, "--last", "1d"]));
+    assert_eq!(json["result"]["total_rows"], 2);
+    let json = stdout_json(&traceview(&["summarize", path, "--last", "5d"]));
+    assert_eq!(json["result"]["total_rows"], 3);
+    let json = stdout_json(&traceview(&[
+        "query",
+        one,
+        "--last",
+        "1d",
+        "--count-by",
+        "day",
+    ]));
+    assert_eq!(json["result"]["total_matches"], 2);
+    let json = stdout_json(&traceview(&["trace", "newest", one, "--last", "30m"]));
+    assert_eq!(json["result"]["total_matches"], 1);
+
+    let lines = lines_of(&["summarize", one, "--last", "24h", "--format", "lines"]);
+    assert_eq!(
+        lines[1],
+        "# Last 24h: 2026-10-19T10:00:00 to 2026-10-20T10:00:00, back from the newest entry, in WUAHandler.log."
+    );
+
+    for wrong in [
+        &["--last", "7w"][..],
+        &["--last", "0d"],
+        &["--last", "1d", "--from", "2026-10-01"],
+        &["--to", "2026-10-21", "--last", "1d"],
+    ] {
+        let output = traceview(&[&["query", path], wrong].concat());
+        assert_eq!(output.status.code(), Some(2), "{wrong:?}");
+    }
+}
+
+#[test]
+fn last_ignores_rows_dated_after_their_log_was_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.log");
+    std::fs::write(
+        &path,
+        "2026-10-20 10:00:00 one\n2099-01-01 10:00:00 wrong clock\n2026-10-20 11:00:00 two\n",
+    )
+    .unwrap();
+    written_on(&path, OCTOBER_25);
+    let one = path.to_str().unwrap();
+    let json = stdout_json(&traceview(&["query", one, "--last", "2h"]));
+    assert_eq!(json["result"]["total_matches"], 2);
+    assert_eq!(json["window"]["to"], "2026-10-20T11:00:00");
+    let note = json["window"]["notes"][0].as_str().unwrap();
+    assert!(note.contains("app.log has 1 row dated after"), "{note}");
+    assert!(note.contains("2099-01-01T10:00:00"), "{note}");
+
+    // With no time to count from, it says so rather than guess.
+    std::fs::write(&path, "no times here\nor here\n").unwrap();
+    let output = traceview(&["query", one, "--last", "2h"]);
+    assert_eq!(stderr_code(&output), "no_times");
+}
+
+#[test]
+fn each_machine_has_its_own_last_day() {
+    let dir = tempfile::tempdir().unwrap();
+    for (machine, day) in [("PC1", 12), ("PC2", 20)] {
+        let folder = dir.path().join(machine);
+        std::fs::create_dir_all(&folder).unwrap();
+        let log = folder.join("AppEnforce.log");
+        let rows = sccm_row("Long before", day - 2, 3) + &sccm_row("Failed", day, 3);
+        std::fs::write(&log, rows).unwrap();
+        written_on(&log, OCTOBER_25);
+    }
+    let path = dir.path().to_str().unwrap();
+    let args = ["summarize", path, "--machines", "--last", "1d"];
+    let json = stdout_json(&traceview(&args));
+    assert_eq!(json["last"], "1d");
+    assert_eq!(json["result"]["total_rows"], 2);
+    assert_eq!(json["result"]["problem_patterns"][0]["machines"], 2);
+
+    let logs = ["--logs", "AppEnforce,CAS", "--format", "lines"];
+    let lines = lines_of(&[&args[..], &logs].concat());
+    assert!(
+        lines.contains(&"# Last 1d, back from each machine's own newest entry.".to_string()),
+        "{lines:?}"
+    );
+    assert!(
+        lines.contains(&"# Not found: CAS on 2 machines (PC1, PC2)".to_string()),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn logs_asked_for_but_not_there_are_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let zip = write_zip(
+        dir.path(),
+        "PC1.zip",
+        &[
+            ("Logs/CAS.log", sccm_row("Fine", 20, 1)),
+            ("Logs/AppEnforce.log", String::new()),
+            ("Logs/PolicyAgent.log", sccm_row("Fine", 21, 1)),
+            ("System.evtx", "not read".to_string()),
+        ],
+    );
+    let path = zip.to_str().unwrap();
+    // Said even when no row matches.
+    let args = ["--logs", "apps,custom", "--text", "nothing has this"];
+    let json = stdout_json(&traceview(&[&["query", path][..], &args].concat()));
+    assert_eq!(json["result"]["total_matches"], 0);
+    assert_eq!(
+        json["missing_logs"],
+        serde_json::json!([
+            "AppDiscovery",
+            "AppIntentEval",
+            "ContentTransferManager",
+            "custom",
+            "DataTransferService"
+        ])
+    );
+    assert_eq!(
+        json["empty_logs"],
+        serde_json::json!([r"PC1.zip\Logs\AppEnforce.log"])
+    );
+    assert_eq!(json.get("notes"), None);
+
+    // Without --logs, files in the zip that could be read are mentioned.
+    let json = stdout_json(&traceview(&["summarize", path]));
+    assert_eq!(json.get("missing_logs"), None);
+    let note = json["notes"][0].as_str().unwrap();
+    assert!(note.starts_with("1 .evtx file in the zips"), "{note}");
+
+    // An inventory says all of it.
+    let json = stdout_json(&traceview(&["inventory", path, "--logs", "apps"]));
+    assert_eq!(json["logs_read"], 2);
+    assert_eq!(json["missing_logs"].as_array().unwrap().len(), 4);
+    assert_eq!(json["result"]["other_logs"], 1);
+    assert_eq!(json["result"]["not_read"][0]["kind"], ".evtx");
+    assert_eq!(json["result"]["not_read"][0]["files"], 1);
+    let cas = &json["result"]["logs"][0];
+    assert_eq!(cas["file"], r"PC1.zip\Logs\CAS.log");
+    assert_eq!(cas["rows"], 1);
+    assert_eq!(cas["last_timestamp"], "2026-10-20T10:00:00");
+}
+
+#[test]
+fn an_inventory_lists_each_log_once_with_its_copies() {
+    let dir = rotated_folder();
+    let path = dir.path().to_str().unwrap();
+    let lines = lines_of(&["inventory", path, "--format", "lines"]);
+    let enforce: Vec<_> = lines
+        .iter()
+        .filter(|line| line.starts_with("AppEnforce"))
+        .collect();
+    assert_eq!(enforce.len(), 1, "{lines:?}");
+    assert!(enforce[0].starts_with("AppEnforce.log "), "{lines:?}");
+    assert!(enforce[0].ends_with(" 2"), "{lines:?}");
+
+    for unknown in ["--text", "--from", "--last", "--top", "--exclude"] {
+        let output = traceview(&["inventory", path, unknown, "1"]);
+        assert_eq!(output.status.code(), Some(2), "{unknown}");
+    }
+}
+
+#[test]
+fn the_office_set_finds_click_to_run_logs_by_their_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let row =
+        "11/11/2026 13:24:09.703\tOFFICEC2 (0x8cf8)\t0x6a00\t\tActivity\tbjtcw\tMedium\tUpdate\n";
+    let zip = write_zip(
+        dir.path(),
+        "PC1.zip",
+        &[
+            ("PC1-20261111-1324.log", row.to_string()),
+            ("PC1-20261111-1324a.log", row.to_string()),
+            ("CAS.log", sccm_row("Fine", 20, 1)),
+        ],
+    );
+    let path = zip.to_str().unwrap();
+    let json = stdout_json(&traceview(&["query", path, "--logs", "office"]));
+    assert_eq!(json["logs_read"], 2);
+    assert_eq!(json.get("missing_logs"), None);
+    let json = stdout_json(&traceview(&["query", path, "--logs", "office,CAS,smsts"]));
+    assert_eq!(json["logs_read"], 3);
+    assert_eq!(json["missing_logs"], serde_json::json!(["smsts"]));
 }

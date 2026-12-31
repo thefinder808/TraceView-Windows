@@ -7,6 +7,7 @@
 //! unpack to is limited in all, not just for each, or zips made to unpack
 //! to many large logs could fill the disk while it runs.
 
+use crate::cli::Passed;
 use crate::gui::places::{self, LogEntry};
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -59,17 +60,23 @@ pub struct ZipLog {
 }
 
 /// The logs in a zip, newest first. Logs that can't be unpacked, such as
-/// encrypted ones, are left out with a note.
-pub fn logs_in(zip: &Path, notes: &mut Vec<String>) -> io::Result<Vec<ZipLog>> {
+/// encrypted ones, are left out with a note. `others` takes what was passed by.
+pub fn logs_in(
+    zip: &Path,
+    notes: &mut Vec<String>,
+    others: &mut Passed,
+) -> io::Result<Vec<ZipLog>> {
     let mut archive = Zip::open(BufReader::new(File::open(zip)?))?;
     let mut logs = Vec::new();
     let mut passed = Vec::new();
     for entry in archive.entries() {
         if !places::is_log(Path::new(&entry.name)) {
+            others.other(Path::new(&entry.name));
             continue;
         }
         if let Some(reason) = entry.unreadable {
             passed.push(format!("{} wasn't read, as {reason}", entry.name));
+            others.unreadable.push(entry.name);
             continue;
         }
         logs.push(ZipLog {
@@ -229,7 +236,7 @@ mod tests {
             ],
         );
         let mut notes = Vec::new();
-        let logs = logs_in(&zip, &mut notes).unwrap();
+        let logs = logs_in(&zip, &mut notes, &mut Passed::default()).unwrap();
         let mut names: Vec<&str> = logs.iter().map(|log| log.name.as_str()).collect();
         names.sort_unstable();
         assert_eq!(
@@ -260,7 +267,7 @@ mod tests {
                 "2026-11-30 10:00:00 error one\n2026-11-30 10:00:01 two\n",
             )],
         );
-        let logs = logs_in(&zip, &mut Vec::new()).unwrap();
+        let logs = logs_in(&zip, &mut Vec::new(), &mut Passed::default()).unwrap();
         let mut archives = Archives::default();
         let shown = &logs[0].entry.path;
         let before = copies();
@@ -299,7 +306,7 @@ mod tests {
                 ("c.log", "3\n"),
             ],
         );
-        let logs = logs_in(&zip, &mut Vec::new()).unwrap();
+        let logs = logs_in(&zip, &mut Vec::new(), &mut Passed::default()).unwrap();
         let log = |name: &str| logs.iter().find(|log| log.name == name).unwrap();
         let mut archives = Archives {
             limit: 8,
@@ -329,6 +336,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("broken.zip");
         fs::write(&path, "not a zip").unwrap();
-        assert!(logs_in(&path, &mut Vec::new()).is_err());
+        assert!(logs_in(&path, &mut Vec::new(), &mut Passed::default()).is_err());
     }
 }

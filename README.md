@@ -136,7 +136,13 @@ Both take several logs, or a folder, which means the logs directly in it, or in 
 .\traceview.exe query C:\Windows\CCM\Logs --from 2026-11-05T10:10 --to 2026-11-05T10:20 --format lines
 ```
 
-A time can also be a span back from now, as `--from 7d`, `12h` or `30m`, which is read as this PC's time then, and output names that time. It counts back from this PC's clock, not from when logs were collected, so for logs gathered days ago, give a date. The filter box takes it too, as `from:7d`.
+A time can also be a span back from now, as `--from 7d`, `12h` or `30m`, which is read as this PC's time then, and output names that time. It counts back from this PC's clock, not from when logs were collected, so for logs gathered days ago, use `--last` or give a date. The filter box takes it too, as `from:7d`.
+
+`--last 24h` reads only the last 24 hours the logs cover, counted back from the newest entry in the logs read, for `query`, `summarize` and `trace`. So a zip collected last week gives the same rows whenever you read it, and newer logs that `--logs` leaves out don't move it. The output says which range it picked and which log has the newest entry. A row dated more than a day after its log was last written came from a PC whose clock was wrong, so it doesn't count, and the output says so. With `--machines`, each machine counts back from its own newest entry. It can't be combined with `--from` or `--to`:
+
+```powershell
+.\traceview.exe summarize C:\Logs\Support_1.zip --last 24h --format lines
+```
 
 `--logs` reads only the logs that matter for a question from the folders and zips given, with their rotated copies, so a summary or an AI agent doesn't wade through the rest. Give log names, such as `--logs WUAHandler,UpdatesDeployment`, or a set:
 
@@ -147,11 +153,20 @@ A time can also be a span back from now, as `--from 7d`, `12h` or `30m`, which i
 | `intune` | IntuneManagementExtension, AgentExecutor, AppWorkload |
 | `client` | ClientIDManagerStartup, LocationServices, ClientLocation, CcmExec, CcmMessaging |
 | `osd` | smsts |
+| `office` | Microsoft 365 Apps' install and update logs, from Click-to-Run, which names them after the PC and time, as in `PC-1842-20261111-1324.log` in `C:\Windows\Temp` |
 
 Names and sets can be mixed, as in `--logs updates,PolicyAgent`. A log named directly is always read. With `--machines`, a machine with none of them is skipped, and says so:
 
 ```powershell
 .\traceview.exe summarize C:\Logs\Support_1.zip --logs updates --format lines
+```
+
+The output names the logs asked for that weren't found, and any that are empty, even when no rows match, so a log that was never collected isn't taken for one with no problems.
+
+`inventory` lists the logs there are, newest first, with how many rows each has and the times they cover. It also says what's missing: logs `--logs` asked for that aren't there, empty ones, ones that couldn't be read, and files of other kinds, such as event logs in a zip:
+
+```powershell
+.\traceview.exe inventory C:\Logs\Support_1.zip --logs updates --format lines
 ```
 
 Times can leave out the seconds, and as a `--to`, a time without seconds takes in that whole minute, as a bare date takes in that whole day.
@@ -241,7 +256,7 @@ WUAHandler.log:1307 … [still open at the end of the log] | Async installation 
 
 In JSON, each match has `unclosed`, either `started_again` with a `next_match`, or `still_open`, and the result counts each kind.
 
-`trace` follows one ID, such as a deployment type, update or job GUID, through every log. It lists each row with that ID as one timeline, with each row's log, and folds runs of the same message from one log into one line that says how many. The ID can be given with or without braces, in any case. It takes query's options, such as `--recurse`, `--from`, `--to` and `--text` to narrow it:
+`trace` follows one ID, such as a deployment type, update or job GUID, through every log. It lists each row with that ID as one timeline, with each row's log, and folds runs of the same message from one log into one line that says how many. The ID can be given with or without braces, in any case. It takes query's options, such as `--recurse`, `--from`, `--to`, `--last` and `--text` to narrow it:
 
 ```powershell
 .\traceview.exe trace 3DA21691-E39D-4DA6-8A4B-B43877BCB1B7 C:\Windows\CCM\Logs --format lines
