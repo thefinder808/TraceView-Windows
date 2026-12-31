@@ -170,6 +170,12 @@ pub(super) struct Window {
     /// Rows left out as their clock was wrong.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+    /// Rows left out as they have no time, and the logs with the most of
+    /// them, so a log with none isn't taken for one with no problems.
+    #[serde(skip_serializing_if = "none")]
+    untimed_rows: u64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    untimed_in: Vec<String>,
 }
 
 /// Finds the time range `--last` means in these logs: the span back from their
@@ -179,8 +185,12 @@ pub(super) fn window(last: &str, opened: &[Opened]) -> Result<Window, Failure> {
         .ok_or_else(|| ("invalid_time", format!("\"{last}\" isn't a span")))?;
     let mut newest: Option<(u32, usize)> = None;
     let mut wrong = Vec::new();
+    let mut untimed: Vec<(u64, &str)> = Vec::new();
     for (index, file) in opened.iter().enumerate() {
         let times = times_in(file);
+        if times.untimed > 0 {
+            untimed.push((times.untimed, &file.label));
+        }
         if let Some(latest) = times.latest {
             wrong.push(format!(
                 "{} {} dated after it was last written, up to {}",
@@ -222,13 +232,31 @@ pub(super) fn window(last: &str, opened: &[Opened]) -> Result<Window, Failure> {
             wrong.join("; ")
         ));
     }
+    let untimed_rows = untimed.iter().map(|(rows, _)| rows).sum();
+    untimed.sort_by_key(|(rows, _)| std::cmp::Reverse(*rows));
+    let untimed_in = untimed
+        .iter()
+        .take(MOST_NAMED_LOGS)
+        .map(|(_, label)| (*label).to_string())
+        .collect();
     Ok(Window {
         last: last.trim().to_string(),
         from: time_text(to.saturating_sub(span)),
         to: time_text(to),
         newest_in: opened[index].label.clone(),
         notes,
+        untimed_rows,
+        untimed_in,
     })
+}
+
+/// Says how many rows `--last` left out as they have no time.
+pub(super) fn untimed_note(rows: u64, places: &str) -> String {
+    format!(
+        "{} {} no time, so --last left them out. Most are in {places}",
+        counted(rows, "row"),
+        if rows == 1 { "has" } else { "have" }
+    )
 }
 
 fn has_rows(rows: u64) -> String {
@@ -255,6 +283,11 @@ impl Extent {
         self.window.as_ref().map_or(&[], |window| &window.notes)
     }
 
+    /// Rows `--last` left out as they have no time.
+    pub fn untimed_rows(&self) -> u64 {
+        self.window.as_ref().map_or(0, |window| window.untimed_rows)
+    }
+
     /// As lines of output.
     pub fn lines(&self) -> Vec<String> {
         let mut lines = Vec::new();
@@ -264,6 +297,10 @@ impl Extent {
                 window.last, window.from, window.to, window.newest_in
             ));
             lines.extend(window.notes.iter().map(|note| format!("# Note: {note}")));
+            if window.untimed_rows > 0 {
+                let note = untimed_note(window.untimed_rows, &window.untimed_in.join(", "));
+                lines.push(format!("# Note: {note}"));
+            }
         }
         if !self.missing_logs.is_empty() {
             lines.push(format!("# Not found: {}", self.missing_logs.join(", ")));

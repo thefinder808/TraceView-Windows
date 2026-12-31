@@ -2520,7 +2520,7 @@ fn run_query(
         let mut lines = Vec::new();
         if shape.header {
             lines.push(header_line(
-                &format!("{} logs merged by time", opened.len()),
+                &format!("{} merged by time", counted(opened.len() as u64, "log")),
                 &result,
             ));
             lines.extend(extent.lines());
@@ -3890,6 +3890,8 @@ fn run_machines(common: &Common, top: usize, range: &Query, shape: &Shape) -> Ex
     // so wasn't counted.
     let mut not_counted = false;
     let mut missing_on: Vec<MissingOn> = Vec::new();
+    // Rows --last left out as they have no time, by machine.
+    let mut untimed: Vec<(u64, String)> = Vec::new();
     // Files of other kinds in all the machines' zips, said once.
     let mut not_read = Passed::default();
     for (machine, paths) in &machines {
@@ -3985,6 +3987,9 @@ fn run_machines(common: &Common, top: usize, range: &Query, shape: &Shape) -> Ex
             ));
         }
         machines_read += 1;
+        if extent.untimed_rows() > 0 {
+            untimed.push((extent.untimed_rows(), machine.clone()));
+        }
         for log in extent.missing_logs {
             let at = match missing_on.iter().position(|known| known.log == log) {
                 Some(at) => at,
@@ -4079,6 +4084,16 @@ fn run_machines(common: &Common, top: usize, range: &Query, shape: &Shape) -> Ex
 
     if common.logs.is_none() {
         notes.extend(not_read.note());
+    }
+    if !untimed.is_empty() {
+        untimed.sort_by_key(|(rows, _)| std::cmp::Reverse(*rows));
+        let rows = untimed.iter().map(|(rows, _)| rows).sum();
+        let most: Vec<&str> = untimed
+            .iter()
+            .take(MOST_NAMED)
+            .map(|(_, machine)| machine.as_str())
+            .collect();
+        notes.push(coverage::untimed_note(rows, &most.join(", ")));
     }
     missing_on.sort_by(|a, b| b.machines.cmp(&a.machines).then(a.log.cmp(&b.log)));
 

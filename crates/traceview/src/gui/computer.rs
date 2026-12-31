@@ -103,12 +103,34 @@ fn find_set(drive: &Path, set: usize) -> io::Result<(Vec<PathBuf>, Vec<&'static 
     // says why.
     std::fs::metadata(drive)?;
     if set == "office" {
-        // Named after the PC and time, so they're found by listing.
-        let folder = drive.join(set_folders(set)[0]);
-        let logs = places::logs_in_where(&folder, |path| {
-            path.file_name()
-                .is_some_and(|name| places::is_click_to_run(&name.to_string_lossy()))
-        })?;
+        // Named after the PC and time, so they're found by listing. Scheduled
+        // updates write to Windows' own folder, and ones a person starts to
+        // theirs. Folders that can't be listed only matter if none can.
+        let mut folders: Vec<PathBuf> = set_folders(set).iter().map(|at| drive.join(at)).collect();
+        if let Ok(people) = std::fs::read_dir(drive.join("Users")) {
+            folders.extend(
+                people
+                    .filter_map(Result::ok)
+                    .map(|person| person.path().join(r"AppData\Local\Temp")),
+            );
+        }
+        let mut logs = Vec::new();
+        let mut failed = None;
+        for folder in &folders {
+            match places::logs_in_where(folder, |path| {
+                path.file_name()
+                    .is_some_and(|name| places::is_click_to_run(&name.to_string_lossy()))
+            }) {
+                Ok(found) => logs.extend(found),
+                Err(error) => failed = failed.or(Some(error)),
+            }
+        }
+        if let (true, Some(error)) = (logs.is_empty(), failed) {
+            if error.kind() == io::ErrorKind::PermissionDenied {
+                return Err(error);
+            }
+        }
+        logs.sort_by_key(|log| std::cmp::Reverse(log.modified));
         let newest = logs.into_iter().take(MOST_UPDATE_LOGS);
         return Ok((newest.map(|log| log.path).collect(), Vec::new()));
     }
@@ -309,6 +331,21 @@ mod tests {
             .to_string_lossy()
             .starts_with("PC1-")));
         assert_eq!(office.notice, None);
+        // One an update started by a person wrote, newest of all.
+        let own = drive.path().join(r"Users\someone\AppData\Local\Temp");
+        std::fs::create_dir_all(&own).unwrap();
+        let log = own.join("PC1-20261112-0900.log");
+        std::fs::write(&log, "x").unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(&log)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        let office = reach_set("PC1", drive.path(), set_named("office"));
+        assert_eq!(office.paths[0].0, log);
+        assert_eq!(office.paths.len(), MOST_UPDATE_LOGS);
         let none = reach_set("PC1", drive.path(), set_named("osd"));
         assert_eq!(none.paths, []);
         assert_eq!(none.notice.unwrap(), "PC1 has none of the osd logs");

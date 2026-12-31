@@ -2592,6 +2592,17 @@ fn last_ignores_rows_dated_after_their_log_was_written() {
     assert!(note.contains("app.log has 1 row dated after"), "{note}");
     assert!(note.contains("2099-01-01T10:00:00"), "{note}");
 
+    // Rows with no time are left out too, and said to be.
+    let other = dir.path().join("notimes.log");
+    std::fs::write(&other, "no times here\nor here\n").unwrap();
+    let folder = dir.path().to_str().unwrap();
+    let json = stdout_json(&traceview(&["summarize", folder, "--last", "2h"]));
+    assert_eq!(json["window"]["untimed_rows"], 2);
+    assert_eq!(json["window"]["untimed_in"][0], "notimes.log");
+    let lines = lines_of(&["query", folder, "--last", "2h", "--format", "lines"]);
+    let note = "# Note: 2 rows have no time, so --last left them out. Most are in notimes.log";
+    assert!(lines.contains(&note.to_string()), "{lines:?}");
+
     // With no time to count from, it says so rather than guess.
     std::fs::write(&path, "no times here\nor here\n").unwrap();
     let output = traceview(&["query", one, "--last", "2h"]);
