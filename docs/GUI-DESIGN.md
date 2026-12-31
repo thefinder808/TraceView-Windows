@@ -520,11 +520,16 @@ The RDP window was minimized for these frame times, so they leave out presenting
 - **Run on a copy already installed,** it says so and still opens Default apps, as making it the default is usually what's wanted.
 - **Tools > Uninstall TraceView...** replaces Remove AI agent setup..., since either way it deletes the installed copy. Its keyboard command keeps the name `remove_agent_setup`, so shortcuts people set still work.
 
+## Other PCs
+
+[ARCHITECTURE.md](ARCHITECTURE.md) has how another PC is reached without the window waiting, under Other PCs.
+
+- **File > Open computer...** opens the command palette for a PC's name. What's typed starts each line it lists, since the palette lists only lines that match, and a recent PC whose name contains it comes first. With nothing typed, it lists the recent PCs, and Forget lines to remove them.
+
 ## Event logs
 
 [ARCHITECTURE.md](ARCHITECTURE.md#event-logs) has how events are read.
 
-- **File > Open computer...** opens the command palette for a PC's name. What's typed starts each line it lists, since the palette lists only lines that match, and a recent PC whose name contains it comes first. With nothing typed, it lists the recent PCs, and Forget lines to remove them.
 - **File > Open event log...** opens the command palette on this PC's event logs, sorted by name, leaving out debug and analytic logs, which hold events only while tracing. Typing narrows the list, as for fonts and shortcuts. A saved `.evtx` file opens like any log, and the Open dialog's log filter takes `.evtx` too.
 - **A named log is a tab like any other.** Its title is the log's name, the sidebar and start page describe it as an event log on this PC, and it's kept among recent logs, so it opens again from there.
 - **Columns are named as in Event Viewer:** Source for the provider, Event ID, and Computer, which is hidden at first. Source and Event ID start wider than other logs' Component and Thread, as providers' names are long. The names come from each column spec, which knows its log's format, so the grid, the columns editor and screen readers all use them.
