@@ -421,50 +421,6 @@ enum SetupAction {
 /// An error to report: a stable code for callers to act on, and a message.
 type Failure = (&'static str, String);
 
-/// Logs that go together for a kind of problem, for `--logs`.
-const LOG_SETS: [(&str, &[&str]); 5] = [
-    (
-        "updates",
-        &[
-            "WUAHandler",
-            "UpdatesDeployment",
-            "UpdatesHandler",
-            "UpdatesStore",
-            "ScanAgent",
-            "ServiceWindowManager",
-            "RebootCoordinator",
-            "WindowsUpdate",
-            "ReportingEvents",
-        ],
-    ),
-    (
-        "apps",
-        &[
-            "AppDiscovery",
-            "AppEnforce",
-            "AppIntentEval",
-            "CAS",
-            "ContentTransferManager",
-            "DataTransferService",
-        ],
-    ),
-    (
-        "intune",
-        &["IntuneManagementExtension", "AgentExecutor", "AppWorkload"],
-    ),
-    (
-        "client",
-        &[
-            "ClientIDManagerStartup",
-            "LocationServices",
-            "ClientLocation",
-            "CcmExec",
-            "CcmMessaging",
-        ],
-    ),
-    ("osd", &["smsts"]),
-];
-
 /// The logs `--logs` names: log names, such as `WUAHandler`, and sets, such
 /// as `updates`, separated by commas. Names are kept in lower case, without
 /// `.log`.
@@ -475,7 +431,7 @@ fn parse_log_names(text: &str) -> Result<Vec<String>, String> {
         .map(str::trim)
         .filter(|item| !item.is_empty())
     {
-        match LOG_SETS
+        match places::LOG_SETS
             .iter()
             .find(|(set, _)| set.eq_ignore_ascii_case(item))
         {
@@ -1489,7 +1445,7 @@ fn expand(
             Some(names) => format!(
                 "found none of the logs --logs names ({}) in the folders or zips given. Its sets are {}",
                 names.join(", "),
-                LOG_SETS.map(|(set, _)| set).join(", ")
+                places::LOG_SETS.map(|(set, _)| set).join(", ")
             ),
             None => "found no .log, .lo_ or .txt files in the folders or zips given".to_string(),
         };

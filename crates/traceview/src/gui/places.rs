@@ -53,6 +53,67 @@ const KEY_LOGS: [(&str, &[&str]); 8] = [
     ("Windows Update", &["ReportingEvents.log"]),
 ];
 
+/// Logs that go together for a kind of problem, for `--logs`
+/// and Open computer.
+pub const LOG_SETS: [(&str, &[&str]); 5] = [
+    (
+        "updates",
+        &[
+            "WUAHandler",
+            "UpdatesDeployment",
+            "UpdatesHandler",
+            "UpdatesStore",
+            "ScanAgent",
+            "ServiceWindowManager",
+            "RebootCoordinator",
+            "WindowsUpdate",
+            "ReportingEvents",
+        ],
+    ),
+    (
+        "apps",
+        &[
+            "AppDiscovery",
+            "AppEnforce",
+            "AppIntentEval",
+            "CAS",
+            "ContentTransferManager",
+            "DataTransferService",
+        ],
+    ),
+    (
+        "intune",
+        &["IntuneManagementExtension", "AgentExecutor", "AppWorkload"],
+    ),
+    (
+        "client",
+        &[
+            "ClientIDManagerStartup",
+            "LocationServices",
+            "ClientLocation",
+            "CcmExec",
+            "CcmMessaging",
+        ],
+    ),
+    ("osd", &["smsts"]),
+];
+
+/// The usual log folders on another PC's system drive, by the names this PC's
+/// have in [`known_places`].
+pub const PLACES_ON_C: [(&str, &str); 8] = [
+    ("ConfigMgr client", r"Windows\CCM\Logs"),
+    ("ConfigMgr setup", r"Windows\ccmsetup\Logs"),
+    (
+        "Intune",
+        r"ProgramData\Microsoft\IntuneManagementExtension\Logs",
+    ),
+    ("CBS", r"Windows\Logs\CBS"),
+    ("DISM", r"Windows\Logs\DISM"),
+    ("Windows setup", r"Windows\Panther"),
+    ("Device setup", r"Windows\INF"),
+    ("Windows Update", r"Windows\SoftwareDistribution"),
+];
+
 fn place(name: &'static str, folder: PathBuf) -> Place {
     Place {
         name,

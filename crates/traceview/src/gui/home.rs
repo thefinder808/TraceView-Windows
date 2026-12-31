@@ -57,6 +57,8 @@ pub enum Choice {
     OpenEventLog,
     Open(PathBuf),
     Folder(PathBuf),
+    /// Asks what to open on a PC whose logs were opened before.
+    Computer(String),
     /// Leaves the folder, or the page when it's shown over open logs.
     Back,
     /// Installs this copy, which runs from somewhere else.
@@ -555,6 +557,12 @@ impl Home {
                     items.push(ListItem::entry(label, detail, targets.len() as u32));
                     targets.push(choice);
                 };
+                if !settings.recent_computers.is_empty() {
+                    items.push(ListItem::heading("RECENT PCS"));
+                    for name in settings.recent_computers.iter().take(MOST_RECENT) {
+                        push(&mut items, name, "", Choice::Computer(name.clone()));
+                    }
+                }
                 if !settings.recent_folders.is_empty() {
                     items.push(ListItem::heading("RECENT FOLDERS"));
                     for recent in settings.recent_folders.iter().take(MOST_RECENT) {
@@ -878,6 +886,7 @@ mod tests {
         let mut settings = Settings::default();
         settings.add_recent(Path::new(r"C:\Logs\WS-1\AppEnforce.log"));
         settings.add_recent_folder(Path::new(r"C:\Logs\WS-1"));
+        settings.add_recent_computer("PC-1842");
         let places = [Place {
             name: "ConfigMgr client",
             folder: PathBuf::from(r"C:\Windows\CCM\Logs"),
@@ -888,6 +897,8 @@ mod tests {
         assert_eq!(
             labels(&home),
             [
+                "RECENT PCS",
+                "PC-1842",
                 "RECENT FOLDERS",
                 "WS-1",
                 "RECENT LOGS",
@@ -896,6 +907,10 @@ mod tests {
                 "ConfigMgr client",
                 "    CAS.log",
             ]
+        );
+        assert_eq!(
+            choice_of(&home, "PC-1842"),
+            Some(Choice::Computer("PC-1842".to_string()))
         );
         assert_eq!(
             choice_of(&home, "WS-1"),

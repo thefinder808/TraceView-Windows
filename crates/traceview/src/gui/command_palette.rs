@@ -3,6 +3,7 @@
 //! row, which is what Ctrl+G opens it for. It also asks for a preset's or a
 //! layout's name, and lists installed fonts to choose from.
 
+use super::computer::{self, Offer};
 use super::fonts::Target;
 use super::layouts;
 use super::settings::SHORTEST_START;
@@ -39,6 +40,14 @@ pub enum Action {
     Unhide(String, String),
     /// Hides every row whose template starts with this.
     HideStarting(String),
+    /// Opens something on another PC, by the PC's name.
+    OnComputer(String, Offer),
+    /// Opens a path typed or pasted that's on the PC named.
+    SharePath(String, PathBuf),
+    /// Asks what to open on a PC.
+    Computer(String),
+    /// Takes a PC off the recent ones.
+    ForgetComputer(String),
     /// A hint that does nothing when chosen.
     Nothing,
 }
@@ -62,6 +71,8 @@ pub enum Mode {
     Hidden,
     /// Asks how the rows to hide start, starting from a row's template.
     HideStarting,
+    /// Asks for a PC's name, then what to open there.
+    Computer,
 }
 
 /// A log's kinds of row starting as a row does, counted for Hide rows
@@ -121,6 +132,9 @@ impl CommandPalette {
         if mode != Mode::Everything {
             palette.palette.set_title(Some(palette.title()));
         }
+        if mode == Mode::Computer {
+            palette.palette.keep_order();
+        }
         palette.palette.set_query(query);
         palette.refresh();
         palette
@@ -156,6 +170,7 @@ impl CommandPalette {
                 "Watch for new rows matching, as in the filter box: exit code level:error"
             }
             Mode::Hidden => "Type to find a kind of hidden row, then press Enter to show it again",
+            Mode::Computer => "Type a PC's name, or paste a path such as \\\\PC1\\c$\\Logs",
             Mode::HideStarting => {
                 "Delete the end that varies, then press Enter to hide every row starting with what's left"
             }
@@ -175,6 +190,7 @@ impl CommandPalette {
             Mode::Watch => "Watch for matches",
             Mode::Hidden => "Hidden rows",
             Mode::HideStarting => "Hide rows starting with",
+            Mode::Computer => "Open computer",
         }
     }
 
@@ -265,6 +281,7 @@ impl CommandPalette {
                 listed.extend(self.everything.iter().cloned());
                 listed
             }
+            Mode::Computer => computer_entries(&query, &self.everything),
             Mode::HideStarting => {
                 let start = query.trim().trim_end_matches('*').trim_end();
                 // Labels show what's typed as it is, as the palette lists
@@ -359,6 +376,48 @@ impl CommandPalette {
     }
 }
 
+/// What Open computer lists for what's typed: with nothing, the recent PCs,
+/// and otherwise what a PC of that name can have, then recent PCs like it.
+/// Labels start with what's typed, as only those matching it are listed. A
+/// word after the name narrows the list, as in `PC1 updates`.
+fn computer_entries(query: &str, recent: &[(PaletteItem, Action)]) -> Vec<(PaletteItem, Action)> {
+    let typed = query.trim();
+    if typed.is_empty() {
+        return recent.to_vec();
+    }
+    if let Some((name, path)) = computer::share_path(typed) {
+        return vec![(
+            PaletteItem::new(&format!("Open {typed}"), "", "Enter", 0),
+            Action::SharePath(name, path),
+        )];
+    }
+    let first = typed.split_whitespace().next().unwrap_or_default();
+    let Some(name) = computer::name_in(first) else {
+        return vec![(
+            PaletteItem::new(&format!("{typed}: this isn't a PC's name"), "", "", 0),
+            Action::Nothing,
+        )];
+    };
+    let mut listed: Vec<(PaletteItem, Action)> = computer::offers(name)
+        .into_iter()
+        .map(|(label, detail, offer)| {
+            (
+                PaletteItem::new(&format!("{first}: {label}"), &detail, "", 0),
+                Action::OnComputer(name.to_string(), offer),
+            )
+        })
+        .collect();
+    let like = |recent: &str| {
+        recent.to_lowercase().contains(&name.to_lowercase()) && !recent.eq_ignore_ascii_case(name)
+    };
+    // One being typed again comes before what the part typed so far would open.
+    let recent = recent
+        .iter()
+        .filter(|(_, action)| matches!(action, Action::Computer(recent) if like(recent)));
+    listed.splice(0..0, recent.cloned());
+    listed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -407,6 +466,7 @@ mod tests {
         assert_eq!(everyday.palette.title(), None);
         for mode in [
             Mode::HideStarting,
+            Mode::Computer,
             Mode::EventLogs,
             Mode::Hidden,
             Mode::SavePreset,
@@ -414,6 +474,45 @@ mod tests {
             let palette = CommandPalette::open(mode, Vec::new(), 100, "");
             assert_eq!(palette.palette.title(), Some(palette.title()), "{mode:?}");
         }
+    }
+
+    #[test]
+    fn a_pcs_name_lists_what_it_can_have() {
+        let recent = vec![(
+            PaletteItem::new("PC-1842", "Recent PC", "", 0),
+            Action::Computer("PC-1842".to_string()),
+        )];
+        let mut palette = CommandPalette::open(Mode::Computer, recent, 0, "");
+        assert_eq!(palette.palette.match_count(), 1, "the recent PCs");
+        type_text(&mut palette, "PC-18");
+        assert_eq!(
+            palette.action_at(0),
+            Some(Action::Computer("PC-1842".to_string())),
+            "one like it comes first"
+        );
+        type_text(&mut palette, "42");
+        let Some(Action::OnComputer(name, Offer::Folder(folder))) = enter(&mut palette) else {
+            panic!("the client's folder comes first");
+        };
+        assert_eq!(name, "PC-1842");
+        assert_eq!(folder, PathBuf::from(r"\\PC-1842\c$\Windows\CCM\Logs"));
+        type_text(&mut palette, " updates logs");
+        assert_eq!(
+            palette.action_at(0),
+            Some(Action::OnComputer("PC-1842".to_string(), Offer::Set(0)))
+        );
+    }
+
+    #[test]
+    fn a_pasted_path_opens_as_it_is_and_other_text_opens_nothing() {
+        let path = r"\\PC1\c$\Temp\my logs";
+        let palette = CommandPalette::open(Mode::Computer, Vec::new(), 0, path);
+        assert_eq!(
+            palette.action_at(0),
+            Some(Action::SharePath("PC1".to_string(), PathBuf::from(path)))
+        );
+        let palette = CommandPalette::open(Mode::Computer, Vec::new(), 0, "pc?");
+        assert_eq!(palette.action_at(0), Some(Action::Nothing));
     }
 
     #[test]

@@ -5,6 +5,7 @@
 use super::columns::{self, Column, ColumnSpec, LogKind};
 use super::columns_panel::ColumnsPanel;
 use super::command_palette::{Action, CommandPalette, Counted, Mode};
+use super::computer::{Offer, Reaching};
 use super::details::PANE_HEIGHT;
 use super::fonts::{self, Spacing, Target as FontTarget, LOG_SIZES};
 use super::fonts_panel::{FontsPanel, FontsResponse, Item as FontItem};
@@ -186,6 +187,8 @@ pub mod command {
     pub const HIDE_STARTING: u32 = 98;
     /// Themes from files, in the order they load, from this number on.
     pub const OPEN_IN_TABS: u32 = 99;
+    /// Numbered past the themes and layouts, which start at 100 and 200.
+    pub const OPEN_COMPUTER: u32 = 300;
     pub const FILE_THEMES: u32 = 100;
     /// Layouts, the built-in ones first, from this number on.
     pub const LAYOUTS: u32 = 200;
@@ -1095,6 +1098,8 @@ pub struct Workspace {
     hwnd: isize,
     copying: Option<Receiver<io::Result<CopyResult>>>,
     exporting: Option<Exporting>,
+    /// Other PCs being reached for, to open their logs.
+    reaching: Vec<Reaching>,
     notice: Option<String>,
     scale: f32,
     /// An update check running in the background, and whether someone asked
@@ -1271,6 +1276,7 @@ impl Workspace {
             updates_by_policy: false,
             offer_install: false,
             exporting: None,
+            reaching: Vec::new(),
             notice: None,
             scale: 1.0,
         }
@@ -1620,6 +1626,12 @@ impl Workspace {
             }
             status.push_str(&format!("Exporting {percent}%"));
         }
+        for reaching in &self.reaching {
+            if !status.is_empty() {
+                status.push_str(tab::STATUS_SEPARATOR);
+            }
+            status.push_str(&format!("Reaching {}...", reaching.what));
+        }
         if let Some(notice) = &self.notice {
             if !status.is_empty() {
                 status.push_str(tab::STATUS_SEPARATOR);
@@ -1653,6 +1665,7 @@ impl Workspace {
                 items: vec![
                     item("Open...", command::OPEN),
                     item("Open folder...", command::OPEN_FOLDER),
+                    item("Open computer...", command::OPEN_COMPUTER),
                     item("Open event log...", command::OPEN_EVENT_LOG),
                     item("Merge open logs", command::MERGE),
                     item("Export rows as CSV...", command::EXPORT),
@@ -1851,6 +1864,7 @@ impl Workspace {
             HomeChoice::Install => self.run_command(command::INSTALL, commands),
             HomeChoice::Open(path) => self.open_paths(vec![path]),
             HomeChoice::Folder(path) => self.open_folder(path),
+            HomeChoice::Computer(name) => self.open_palette(Mode::Computer, &name, commands),
             HomeChoice::Back => {
                 // Open logs come back first, then the start page.
                 if self.home_over_tabs || self.tabs.is_empty() {
@@ -1877,14 +1891,56 @@ impl Workspace {
     /// Opens files in new tabs, or switches to one that's already open. A
     /// folder lists its logs on the start page instead. No paths means the Open
     /// dialog was cancelled.
+    ///
+    /// Whether a path is a folder is found in the background for one on
+    /// another PC, as a PC that's off can take most of a minute to answer.
     pub fn open_paths(&mut self, paths: Vec<PathBuf>) {
         let beside = self.split_beside.take();
         if paths.is_empty() {
             return;
         }
+        let is_open = |path: &PathBuf| self.tabs.iter().any(|tab| tab.paths == [path.clone()]);
+        if paths
+            .iter()
+            .any(|path| tab::machine(path).is_some() && !is_open(path))
+        {
+            self.reaching
+                .push(Reaching::paths(paths, beside, &self.waker));
+            return;
+        }
+        let known = paths
+            .into_iter()
+            .map(|path| {
+                // An open log isn't a folder, and may be on another PC.
+                let is_folder = !is_open(&path) && path.is_dir();
+                (path, is_folder)
+            })
+            .collect();
+        self.open_known(known, beside);
+    }
+
+    /// Opens what was found on other PCs, once they answer.
+    fn poll_reaching(&mut self) {
+        for reaching in std::mem::take(&mut self.reaching) {
+            let Some(reached) = reaching.poll() else {
+                self.reaching.push(reaching);
+                continue;
+            };
+            if !reached.paths.is_empty() {
+                self.open_known(reached.paths, reaching.beside);
+            }
+            if reached.notice.is_some() {
+                self.notice = reached.notice;
+            }
+        }
+    }
+
+    /// Opens files in new tabs, or switches to one that's already open, and
+    /// lists the folders, which are marked true.
+    fn open_known(&mut self, paths: Vec<(PathBuf, bool)>, beside: Option<usize>) {
         let mut first_log = None;
-        for path in paths {
-            if path.is_dir() {
+        for (path, is_folder) in paths {
+            if is_folder {
                 self.open_folder(path);
                 continue;
             }
@@ -2193,6 +2249,7 @@ impl Workspace {
                 text: about_text(),
             }),
             command::CHECK_UPDATES => self.check_for_updates(true),
+            command::OPEN_COMPUTER => self.open_palette(Mode::Computer, "", commands),
             command::OPEN_EVENT_LOG => self.open_palette(Mode::EventLogs, "", commands),
             command::AUTO_UPDATES => {
                 if !self.updates_by_policy {
@@ -3146,6 +3203,24 @@ impl Workspace {
         entries
     }
 
+    /// The PCs whose logs were opened by name lately, then each again to forget.
+    fn recent_computer_entries(&self) -> Vec<(PaletteItem, Action)> {
+        let recent = &self.settings.recent_computers;
+        let open = recent.iter().map(|name| {
+            (
+                PaletteItem::new(name, "Recent PC", "", 0),
+                Action::Computer(name.clone()),
+            )
+        });
+        let forget = recent.iter().map(|name| {
+            (
+                PaletteItem::new(&format!("Forget {name}"), "", "", 0),
+                Action::ForgetComputer(name.clone()),
+            )
+        });
+        open.chain(forget).collect()
+    }
+
     /// Every command a shortcut can run, with its shortcut now, for the list
     /// of shortcuts. Commands outside the menus come after them.
     fn keys_entries(&self) -> Vec<(PaletteItem, Action)> {
@@ -3275,6 +3350,7 @@ impl Workspace {
                 .collect(),
             Mode::Watch => self.watch_entries(),
             Mode::Hidden => self.hidden_entries(),
+            Mode::Computer => self.recent_computer_entries(),
             Mode::HideStarting => Vec::new(),
             Mode::Everything | Mode::SavePreset | Mode::SaveLayout => self.palette_entries(),
         };
@@ -3883,6 +3959,31 @@ impl Workspace {
             Action::Command(id) => self.run_command(id, commands),
             Action::Tab(index) if index < self.tabs.len() => self.active = index,
             Action::Open(path) => self.open_paths(vec![path]),
+            Action::Computer(name) => self.open_palette(Mode::Computer, &name, commands),
+            Action::ForgetComputer(name) => {
+                self.settings.forget_computer(&name);
+                self.save_settings();
+                self.open_palette(Mode::Computer, "", commands);
+            }
+            Action::SharePath(name, path) => {
+                self.settings.add_recent_computer(&name);
+                self.save_settings();
+                self.open_paths(vec![path]);
+            }
+            Action::OnComputer(name, offer) => {
+                self.settings.add_recent_computer(&name);
+                self.save_settings();
+                // Logs still being looked for on another PC would open over
+                // these.
+                self.reaching.retain(|reaching| !reaching.is_set);
+                match offer {
+                    Offer::Folder(folder) => self.open_folder(folder),
+                    Offer::Set(set) => {
+                        self.notice = None;
+                        self.reaching.push(Reaching::set(&name, set, &waker));
+                    }
+                }
+            }
             Action::GoToRow(row) => {
                 if let Some(tab) = self.active_tab_mut() {
                     tab.select_file_row(row);
@@ -4692,6 +4793,7 @@ impl Workspace {
         for tab in &mut self.tabs {
             tab.poll(&waker, &self.settings, &self.rules);
         }
+        self.poll_reaching();
         self.poll_starting(commands);
         self.raise_alerts(commands);
         if let Some(panel) = &mut self.lookup {
@@ -7678,6 +7780,49 @@ mod tests {
         workspace.run_command(command::CLOSE_TAB, &mut commands);
         assert!(workspace.tabs.is_empty());
         assert_eq!(event_copies(), before, "its copy goes when it closes");
+    }
+
+    #[test]
+    fn a_folder_on_another_pc_is_listed_and_the_pc_remembered() {
+        let mut workspace = workspace();
+        let mut commands = Commands::default();
+        let folder = PathBuf::from(r"\\pc.invalid\c$\Windows\CCM\Logs");
+        workspace.perform(
+            Action::OnComputer("pc.invalid".to_string(), Offer::Folder(folder.clone())),
+            &mut commands,
+        );
+        assert_eq!(workspace.home.folder(), Some(folder.as_path()));
+        assert_eq!(workspace.settings.recent_computers, ["pc.invalid"]);
+        workspace.run_command(command::OPEN_COMPUTER, &mut commands);
+        let palette = workspace.palette.as_ref().unwrap();
+        assert_eq!(
+            palette.action_at(0),
+            Some(Action::Computer("pc.invalid".to_string()))
+        );
+        workspace.perform(
+            Action::ForgetComputer("pc.invalid".to_string()),
+            &mut commands,
+        );
+        assert!(workspace.settings.recent_computers.is_empty());
+    }
+
+    #[test]
+    fn a_log_on_another_pc_opens_without_waiting_for_it() {
+        let mut workspace = workspace();
+        let started = Instant::now();
+        workspace.open_paths(vec![PathBuf::from(r"\\pc.invalid\c$\a.log")]);
+        assert!(started.elapsed() < Duration::from_secs(1), "it waited");
+        assert!(workspace.tabs.is_empty());
+        assert!(workspace.status().contains("Reaching pc.invalid"));
+        // Another PC's logs replace a set still being looked for.
+        for name in ["one.invalid", "two.invalid"] {
+            workspace.perform(
+                Action::OnComputer(name.to_string(), Offer::Set(0)),
+                &mut Commands::default(),
+            );
+        }
+        let status = workspace.status();
+        assert!(!status.contains("one.invalid") && status.contains("two.invalid"));
     }
 
     #[test]

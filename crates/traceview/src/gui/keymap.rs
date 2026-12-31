@@ -145,6 +145,7 @@ pub fn commands() -> Vec<(u32, String, &'static str)> {
     let mut list: Vec<(u32, String, &'static str)> = [
         (command::OPEN, "open", "Ctrl+O"),
         (command::OPEN_FOLDER, "open_folder", "Ctrl+Shift+O"),
+        (command::OPEN_COMPUTER, "open_computer", "Ctrl+Shift+P"),
         (command::OPEN_EVENT_LOG, "open_event_log", ""),
         (command::MERGE, "merge", "Ctrl+Shift+M"),
         (command::EXPORT, "export", ""),

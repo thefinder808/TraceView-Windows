@@ -10,6 +10,7 @@ mod bench;
 mod columns;
 mod columns_panel;
 mod command_palette;
+mod computer;
 mod details;
 mod export;
 mod fonts;

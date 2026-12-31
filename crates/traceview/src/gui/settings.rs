@@ -55,6 +55,8 @@ pub struct Settings {
     pub recent: Vec<String>,
     /// Folders opened lately, newest first.
     pub recent_folders: Vec<String>,
+    /// Other PCs whose logs were opened by name lately, newest first.
+    pub recent_computers: Vec<String>,
     pub presets: Vec<Preset>,
     /// Bookmarked rows, by log path in lower case. Rows count from 0.
     pub bookmarks: BTreeMap<String, Vec<u32>>,
@@ -260,6 +262,7 @@ impl Default for Settings {
             histogram: true,
             recent: Vec::new(),
             recent_folders: Vec::new(),
+            recent_computers: Vec::new(),
             presets: Vec::new(),
             bookmarks: BTreeMap::new(),
             highlighting: true,
@@ -445,6 +448,18 @@ impl Settings {
         self.recent_folders.truncate(MOST_RECENT);
     }
 
+    /// Puts a PC first in the recent list.
+    pub fn add_recent_computer(&mut self, name: &str) {
+        self.forget_computer(name);
+        self.recent_computers.insert(0, name.to_string());
+        self.recent_computers.truncate(MOST_RECENT);
+    }
+
+    pub fn forget_computer(&mut self, name: &str) {
+        self.recent_computers
+            .retain(|recent| !recent.eq_ignore_ascii_case(name));
+    }
+
     pub fn bookmarks_for(&self, log: &Path) -> BTreeSet<u32> {
         self.bookmarks
             .get(&bookmark_key(log))
@@ -539,6 +554,7 @@ impl Settings {
 
     fn tidy(&mut self) {
         self.recent.truncate(MOST_RECENT);
+        self.recent_computers.truncate(MOST_RECENT);
         self.presets.truncate(MOST_PRESETS);
         self.rules.truncate(MOST_RULES);
         while self.columns.len() > MOST_COLUMN_LAYOUTS {
