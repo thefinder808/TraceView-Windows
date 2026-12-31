@@ -17,8 +17,10 @@ These become automated checks, like the engine's limits.
 | Key or click to updated screen | One frame | |
 | CPU while idle | 0% | Nothing draws unless something changed |
 | Memory beyond the row index | 50 MB | The probe used about 25 MB |
-| EXE size | 5 MB | The CLI is 1.9 MB and the probe adds under 1 MB |
+| EXE size | 8 MB | It was 5 MB, set when the CLI was 1.9 MB and the probe added under 1 MB. See below |
 | UI stalls on a slow disk or share | None | File reads never run on the UI thread |
+
+The EXE's limit was 5 MB until 2026-12-31, a guess made before there was a window, and the tables further down show it as it was when each was measured. Each release's features added to the EXE, from 4.3 MB at 0.13.0 to 5.3 MB at 0.21.0, which passed the limit with nothing gone wrong. It copies to a USB stick or a share as easily at that size, and the download is a 2.5 MB zip, so the owner raised the limit to 8 MB rather than trim features or speed. It's there to catch a sudden jump, such as a large crate pulled in by accident, not as a target. A release's EXE is about 0.25 MB more than the build the script measures, as it carries the launcher.
 
 ## Layout
 
