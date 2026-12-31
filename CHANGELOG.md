@@ -20,6 +20,7 @@ Each release's changes, newest first. Versions follow [Semantic Versioning](http
 - Event logs, crash dumps and zips inside a zip, which aren't read, are now mentioned rather than passed by silently.
 - Find starts from what's on screen. A new search goes to the nearest match below, or the nearest above if there's none below, so searching from the end of a log finds its newest match rather than jumping back to its first. F3 and Shift+F3 still step through every match.
 - A log with a filter, or with rows hidden as noise, no longer sometimes jumps to its top as it opens or filters. It happened when the mouse moved at the wrong moment.
+- On Windows Server 2016, Windows no longer stretches the window at display scales above 100%, which made it blurry. TraceView is still only meant for Windows 10 1809, Server 2019 and later.
 - Indexes of logs of 64 MB or more are rebuilt once, the next time each is opened.
 
 **AI agents**
