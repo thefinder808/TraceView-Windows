@@ -2733,3 +2733,189 @@ fn the_office_set_finds_click_to_run_logs_by_their_names() {
     assert_eq!(json["logs_read"], 3);
     assert_eq!(json["missing_logs"], serde_json::json!(["smsts"]));
 }
+
+/// A zip of two logs in one folder, with a retry loop, and one failure that
+/// has two different codes.
+fn agent_zip(dir: &Path) -> PathBuf {
+    let mut enforce = String::new();
+    for n in 0..30 {
+        enforce += &sccm_row(&format!("Retrying, attempt {n}"), 20, 2);
+    }
+    for code in ["0x80070005", "0x80070005", "0x80070002"] {
+        enforce += &sccm_row(&format!("Install failed with hr = {code}"), 21, 3);
+    }
+    let handler = sccm_row("Scan failed with hr = 0x80240022", 21, 3) + &sccm_row("Fine", 22, 1);
+    write_zip(
+        dir,
+        "PC1.zip",
+        &[
+            ("CCM/Logs/AppEnforce.log", enforce),
+            ("CCM/Logs/WUAHandler.log", handler),
+        ],
+    )
+}
+
+fn size(lines: &[String]) -> usize {
+    lines.iter().map(|line| line.len() + 1).sum()
+}
+
+#[test]
+fn agent_rows_say_nothing_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let zip = agent_zip(dir.path());
+    let path = zip.to_str().unwrap();
+    let agent = lines_of(&["query", path, "--format", "agent"]);
+    let has = |line: &str| assert!(agent.iter().any(|l| l == line), "{line}: {agent:#?}");
+    assert!(agent[0].contains("35 of 35 rows match"), "{agent:#?}");
+    assert!(agent[0].contains("untrusted"));
+    has(r"# Files are in PC1.zip\CCM\Logs\");
+    has("# Times are UTC+00:00 where a log says");
+    has("# 2026-10-20");
+    // The retry loop is one line, and AppEnforce isn't repeated as the
+    // component of its own log.
+    has("10:00:00 AppEnforce.log:1 WARN [29 more like it, to row 30 (10:00:00)] | Retrying, attempt 0");
+    // Info goes without saying, and a component unlike the log's name shows.
+    has("10:00:00 WUAHandler.log:2 AppEnforce | Fine");
+    assert_eq!(
+        agent.iter().filter(|line| *line == "# 2026-10-21").count(),
+        1
+    );
+
+    let args = ["query", path, "--fold", "--format", "lines"];
+    assert!(size(&agent) < size(&lines_of(&args)));
+
+    // The rows around a match keep to its group.
+    let near = lines_of(&[
+        "query",
+        path,
+        "--text",
+        "0x80070002",
+        "--context",
+        "1",
+        "--format",
+        "agent",
+    ]);
+    assert!(
+        near.iter()
+            .any(|line| line.starts_with("  10:00:00 AppEnforce.log:32 ")),
+        "{near:#?}"
+    );
+}
+
+#[test]
+fn agent_summaries_keep_different_codes_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let zip = agent_zip(dir.path());
+    let path = zip.to_str().unwrap();
+    let lines = lines_of(&["summarize", path, "--format", "agent"]);
+    let failed = lines
+        .iter()
+        .position(|line| line.contains("| Install failed"))
+        .unwrap_or_else(|| panic!("{lines:#?}"));
+    assert_eq!(
+        lines[failed],
+        "3 ERROR 2026-10-21T10:00:00 AppEnforce.log:31 | Install failed with hr = 0x80070005 \
+         [codes: 0x80070005 x2, 0x80070002 x1]"
+    );
+    assert!(
+        lines[failed + 1].starts_with("  0x80070005 = "),
+        "{lines:#?}"
+    );
+    assert!(
+        lines[failed + 2].starts_with("  0x80070002 = "),
+        "{lines:#?}"
+    );
+    assert!(
+        lines.iter().any(|line| line.starts_with("30 WARN ")),
+        "{lines:#?}"
+    );
+
+    // One log on its own works the same way.
+    let one = dir.path().join("AppEnforce.log");
+    std::fs::write(
+        &one,
+        sccm_row("Failed with hr = 0x80070005", 20, 3)
+            + &sccm_row("Failed with hr = 0x80070002", 20, 3),
+    )
+    .unwrap();
+    let lines = lines_of(&["summarize", one.to_str().unwrap(), "--format", "agent"]);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("[codes: 0x80070002 x1, 0x80070005 x1]")),
+        "{lines:#?}"
+    );
+}
+
+#[test]
+fn a_budget_cuts_output_and_says_what_it_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let words = [
+        "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf",
+    ];
+    let mut text = String::new();
+    for first in words {
+        for second in words {
+            text += &sccm_row(&format!("Could not {first} the {second} here"), 20, 3);
+        }
+    }
+    let path = dir.path().join("AppEnforce.log");
+    std::fs::write(&path, text).unwrap();
+    let path = path.to_str().unwrap();
+    let with = |args: &[&str]| {
+        let mut all = args.to_vec();
+        all.extend(["--format", "agent", "--budget", "400"]);
+        lines_of(&all)
+    };
+
+    let summary = with(&["summarize", path, "--top", "49"]);
+    assert!(size(&summary) <= 1200, "{summary:#?}");
+    assert!(
+        summary
+            .iter()
+            .any(|line| line.starts_with("# Left out to fit --budget 400: ")
+                && line.ends_with("more problems")),
+        "{summary:#?}"
+    );
+
+    // A cut page's next page starts at the first row it left out.
+    let rows = |lines: &[String]| lines.iter().filter(|line| line.contains(" | ")).count();
+    let first = with(&["query", path]);
+    assert!(size(&first) <= 1200, "{first:#?}");
+    let shown = rows(&first);
+    assert!(shown > 2 && shown < 49, "{first:#?}");
+    assert!(
+        first[0].contains(&format!("Next page: --offset {shown}.")),
+        "{first:#?}"
+    );
+    let next = with(&["query", path, "--offset", &shown.to_string()]);
+    assert!(
+        next.iter()
+            .any(|line| line.contains(&format!("AppEnforce.log:{} ", shown + 1))),
+        "{next:#?}"
+    );
+    let traced = with(&["trace", "Could", path]);
+    let shown = rows(&traced);
+    assert!(
+        traced[0].contains(&format!("Next page: --offset {shown}.")),
+        "{traced:#?}"
+    );
+    let counted = with(&["query", path, "--count-by", "template"]);
+    assert!(
+        counted
+            .iter()
+            .any(|line| line.starts_with("# Left out") && line.ends_with("more groups")),
+        "{counted:#?}"
+    );
+
+    for wrong in [
+        &["query", path, "--budget", "500"][..],
+        &["query", path, "--format", "agent", "--budget", "10"],
+        &["query", path, "--format", "agent", "--fields", "time"],
+        &["summarize", path, "--format", "agent", "--machines"],
+        &["noise", "list", "--format", "agent"],
+    ] {
+        let output = traceview(wrong);
+        assert_eq!(output.status.code(), Some(2), "{wrong:?}");
+    }
+}

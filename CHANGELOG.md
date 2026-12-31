@@ -11,6 +11,8 @@ Each release's changes, newest first. Versions follow [Semantic Versioning](http
 - Opening a log on another PC no longer freezes the window while that PC answers, or fails to. The status bar says which PC it's reaching.
 - Logs opened from Explorer or a shell open as tabs in the TraceView window you already have, rather than each in a window of its own. Opening several at once shares one window too. Tools > Open logs as tabs in one window turns this off. Starting TraceView without a log still opens a new window, and a window running as administrator is kept apart from one that isn't.
 - `--last 24h`, for `query`, `summarize` and `trace`, reads the last 24 hours the logs cover, counted back from their newest entry rather than from now, so a zip collected last week gives the same rows whenever it's read. The output says which range it picked. Rows from a PC whose clock was wrong don't count, and each machine has its own range with `--machines`.
+- `--format agent`, for `summarize`, `query`, `trace` and `inventory`, gives AI agents the same in fewer tokens. Rows are listed under their day, files under the folder they share, repeats are folded, and long messages cut without losing their error codes. A summary shows each problem as a real row, and counts and explains its different error codes. The other formats haven't changed.
+- `--budget 1500`, with `--format agent`, keeps output to about that many tokens, and says what it left out.
 - With `--logs`, the output names the logs asked for that aren't there, and any that are empty, even when no rows match.
 - `traceview inventory <folder or zip>` lists the logs there are, with the times each covers, and what's missing, empty or can't be read.
 - `--logs office` reads Microsoft 365 Apps' install and update logs, which are named after the PC and time. Open computer offers the newest five.
@@ -21,7 +23,7 @@ Each release's changes, newest first. Versions follow [Semantic Versioning](http
 
 **AI agents**
 
-- The skill mentions `--last`, `inventory` and the `office` set, and tells agents to say when a log is missing.
+- The skill uses `--format agent`, and mentions `--budget`, `--last`, `inventory` and the `office` set, and tells agents to say when a log is missing.
 - The skill TraceView writes for AI agents says they can read crash dumps.
 
 ## 0.20.0

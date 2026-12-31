@@ -521,7 +521,7 @@ pub(super) fn run_inventory(common: &Common, shape: &Shape) -> ExitCode {
             not_read,
         },
     };
-    if shape.form == Form::Lines {
+    if shape.form != Form::Json {
         return finish(write_lines(&inventory_lines(&output, shape)));
     }
     finish(write_json(&output, common.pretty))
@@ -590,7 +590,7 @@ fn inventory_lines(output: &InventoryOutput, shape: &Shape) -> Vec<String> {
         lines.extend(output.notes.iter().map(|note| format!("# Note: {note}")));
         lines.push("# Each line: file rows first last rotated_files".to_string());
     }
-    lines.extend(result.logs.iter().map(|log| {
+    let logs = result.logs.iter().map(|log| {
         let mut line = format!(
             "{} {} {} {} {}",
             log.file,
@@ -612,6 +612,6 @@ fn inventory_lines(output: &InventoryOutput, shape: &Shape) -> Vec<String> {
             ));
         }
         shape.fit(line)
-    }));
-    lines
+    });
+    agent::listed(lines, logs.collect(), "log", shape)
 }
