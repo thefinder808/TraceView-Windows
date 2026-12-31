@@ -142,11 +142,7 @@ pub(super) fn rows(entries: &[Entry], shape: &Shape) -> Vec<String> {
     let folder = shared_folder(entries.iter().map(|entry| entry.file));
     let mut lines: Vec<String> = folder_line(&folder).into_iter().collect();
     if !entries.is_empty() {
-        lines.push(
-            "# Each row: time file:row level component | message. No level means info. --format \
-             lines adds threads"
-                .to_string(),
-        );
+        lines.push("# time file:row level component | message; no level means info".to_string());
     }
     // An offset all rows share is said once.
     let mut offsets: Vec<&str> = Vec::new();
