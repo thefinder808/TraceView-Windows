@@ -2814,15 +2814,15 @@ fn agent_summaries_keep_different_codes_apart() {
         .unwrap_or_else(|| panic!("{lines:#?}"));
     assert_eq!(
         lines[failed],
-        "3 ERR 2026-10-21T10:00:00 AppEnforce.log:31 | Install failed with hr = 0x80070005 \
+        "3 ERR 2026-10-21T10:00:00 AppEnforce.log:33 | Install failed with hr = 0x80070002 \
          [codes: 0x80070005 x2, 0x80070002 x1]"
     );
     assert!(
-        lines[failed + 1].starts_with("  0x80070005 = "),
+        lines[failed + 1].starts_with("  0x80070002 = "),
         "{lines:#?}"
     );
     assert!(
-        lines[failed + 2].starts_with("  0x80070002 = "),
+        lines[failed + 2].starts_with("  0x80070005 = "),
         "{lines:#?}"
     );
     assert!(
@@ -2918,4 +2918,22 @@ fn a_budget_cuts_output_and_says_what_it_left_out() {
         let output = traceview(wrong);
         assert_eq!(output.status.code(), Some(2), "{wrong:?}");
     }
+}
+
+#[test]
+fn an_agent_summarys_time_and_text_are_the_same_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("AppEnforce.log");
+    let both = "Failed with hr = 0x80070005 after hr = 0x80070002";
+    let text = sccm_row(&format!("{both}, try 1"), 11, 3)
+        + &sccm_row("Fine", 12, 1)
+        + &sccm_row(&format!("{both}, try 2"), 20, 3);
+    std::fs::write(&path, text).unwrap();
+    let path = path.to_str().unwrap();
+    let lines = lines_of(&["summarize", path, "--format", "agent"]);
+    // Both rows have both codes, so they aren't counted apart.
+    let line = format!(
+        "2 ERR 2026-10-20T10:00:00 AppEnforce.log:3 (since 2026-10-11T10:00:00) | {both}, try 2"
+    );
+    assert!(lines.contains(&line), "{lines:#?}");
 }

@@ -84,7 +84,7 @@ fn codes_of(text: &str) -> Vec<String> {
 
 /// The folder every one of these files is in, with its last separator, or
 /// nothing if they share none.
-fn shared_folder<'a>(mut files: impl Iterator<Item = &'a str>) -> String {
+pub(super) fn shared_folder<'a>(mut files: impl Iterator<Item = &'a str>) -> String {
     let folder_of = |file: &'a str| file.rfind('\\').map_or("", |at| &file[..=at]);
     let Some(mut shared) = files.next().map(folder_of) else {
         return String::new();
@@ -99,7 +99,7 @@ fn shared_folder<'a>(mut files: impl Iterator<Item = &'a str>) -> String {
 }
 
 /// Says which folder files are named from.
-fn folder_line(folder: &str) -> Option<String> {
+pub(super) fn folder_line(folder: &str) -> Option<String> {
     (!folder.is_empty()).then(|| format!("# Files are in {folder}"))
 }
 
@@ -141,6 +141,13 @@ pub(super) struct Entry<'a> {
 pub(super) fn rows(entries: &[Entry], shape: &Shape) -> Vec<String> {
     let folder = shared_folder(entries.iter().map(|entry| entry.file));
     let mut lines: Vec<String> = folder_line(&folder).into_iter().collect();
+    if !entries.is_empty() {
+        lines.push(
+            "# Each row: time file:row level component | message. No level means info. --format \
+             lines adds threads"
+                .to_string(),
+        );
+    }
     // An offset all rows share is said once.
     let mut offsets: Vec<&str> = Vec::new();
     for entry in entries {
@@ -271,10 +278,23 @@ struct Section {
     noun: &'static str,
 }
 
-/// Each problem's error codes and how many of its rows have each, most
-/// first, by the pattern's place. A template takes codes out, so rows that
-/// failed for different reasons share one.
-type Codes = HashMap<usize, Vec<(String, u64)>>;
+/// A problem's error codes and how many of its rows have each, most first. A
+/// template takes codes out, so rows that failed for different reasons share
+/// one.
+#[derive(Clone, Default)]
+struct Codes {
+    counts: Vec<(String, u64)>,
+    /// Rows read to count them.
+    rows: u64,
+}
+
+impl Codes {
+    /// Whether some rows have a code others don't. When all have the same
+    /// ones, any row shows them.
+    fn differ(&self) -> bool {
+        self.counts.iter().any(|(_, count)| *count < self.rows)
+    }
+}
 
 /// Reads the rows of the patterns shown to tell their codes apart. The flag
 /// is true when there were too many to read them all.
@@ -282,8 +302,8 @@ fn codes_by_pattern(
     opened: &[Opened],
     range: &Query,
     patterns: &[(&str, &Pattern)],
-) -> Result<(Codes, bool), QueryError> {
-    let mut codes = Codes::new();
+) -> Result<(HashMap<usize, Codes>, bool), QueryError> {
+    let mut codes: HashMap<usize, Codes> = HashMap::new();
     let mut left = MOST_CODE_ROWS;
     let mut stopped = false;
     let families: Vec<String> = opened
@@ -328,7 +348,8 @@ fn codes_by_pattern(
                 }) else {
                     continue;
                 };
-                let counts = codes.entry(*at).or_default();
+                let Codes { counts, rows } = codes.entry(*at).or_default();
+                *rows += 1;
                 for code in codes_of(&record.message) {
                     match counts
                         .iter_mut()
@@ -341,8 +362,10 @@ fn codes_by_pattern(
             }
         }
     }
-    for counts in codes.values_mut() {
-        counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    for found in codes.values_mut() {
+        found
+            .counts
+            .sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     }
     Ok((codes, stopped))
 }
@@ -365,7 +388,7 @@ fn meaning(code: &str) -> Option<String> {
     Some(format!("  {code} = {short}{more}"))
 }
 
-/// The problems, each with a real row, its codes and what they mean.
+/// The problems, each with its last row, its codes and what they mean.
 fn problems(
     view: &SummaryView,
     opened: &[Opened],
@@ -376,65 +399,78 @@ fn problems(
 ) -> Result<(Section, bool), QueryError> {
     let (codes, stopped) = codes_by_pattern(opened, range, &view.patterns)?;
     let mut explained: HashSet<String> = HashSet::new();
-    let entries = view
-        .patterns
-        .iter()
-        .enumerate()
-        .map(|(at, (file, pattern))| {
-            let text = if shape.no_examples || pattern.example.is_empty() {
-                &pattern.template
-            } else {
-                &pattern.example
-            };
-            let mut line = format!(
-                "{} {} {} {}:{} | {}",
-                pattern.count,
-                short_level(pattern.level),
-                pattern.last_seen.as_deref().map_or("-", seconds_only),
-                file.strip_prefix(folder).unwrap_or(file),
-                pattern.first_row,
-                brief(text, shape)
-            );
-            let mut codes = codes.get(&at).cloned().unwrap_or_default();
-            if codes.len() > 1 {
-                let more = codes.len().saturating_sub(MOST_PROBLEM_CODES);
-                let mut listed: Vec<String> = codes
-                    .iter()
-                    .take(MOST_PROBLEM_CODES)
-                    .map(|(code, count)| format!("{code} x{count}"))
-                    .collect();
-                if more > 0 {
-                    listed.push(format!("{more} more"));
-                }
-                line.push_str(&format!(" [codes: {}]", listed.join(", ")));
+    let mut entries = Vec::new();
+    let (mut buffer, mut scratch) = (Vec::new(), Vec::new());
+    for (at, (file, pattern)) in view.patterns.iter().enumerate() {
+        // The time, the row number and the text are all one row's, so none is
+        // taken for another's.
+        let row = match opened.iter().find(|open| open.label == *file) {
+            Some(open) => {
+                let row = usize::try_from(pattern.last_row.saturating_sub(1)).unwrap_or(0);
+                Some(query::read_record(
+                    &open.log,
+                    row,
+                    &mut buffer,
+                    &mut scratch,
+                )?)
             }
-            for code in codes_of(text) {
-                if !codes
-                    .iter()
-                    .any(|(known, _)| known.eq_ignore_ascii_case(&code))
-                {
-                    codes.push((code, 1));
-                }
+            None => None,
+        };
+        let text = match &row {
+            Some(row) if !shape.no_examples => &row.message,
+            _ => &pattern.template,
+        };
+        let time = row
+            .as_ref()
+            .map_or(pattern.last_seen.as_deref(), |row| row.timestamp.as_deref());
+        let time = time.map_or("-", seconds_only);
+        let since = match pattern.first_seen.as_deref().map(seconds_only) {
+            Some(first) if pattern.count > 1 && first != time => format!(" (since {first})"),
+            _ => String::new(),
+        };
+        let mut line = format!(
+            "{} {} {time} {}:{}{since} | {}",
+            pattern.count,
+            short_level(pattern.level),
+            file.strip_prefix(folder).unwrap_or(file),
+            pattern.last_row,
+            brief(text, shape)
+        );
+        let found = codes.get(&at).cloned().unwrap_or_default();
+        // The codes in the row shown come first, as those are explained.
+        let mut to_explain = codes_of(text);
+        if found.differ() {
+            let more = found.counts.len().saturating_sub(MOST_PROBLEM_CODES);
+            let mut listed: Vec<String> = found
+                .counts
+                .iter()
+                .take(MOST_PROBLEM_CODES)
+                .map(|(code, count)| format!("{code} x{count}"))
+                .collect();
+            if more > 0 {
+                listed.push(format!("{more} more"));
             }
-            let mut lines = vec![shape.fit(line)];
-            lines.extend(
-                codes
-                    .iter()
-                    .take(MOST_PROBLEM_CODES)
-                    .filter(|(code, _)| explained.insert(code.to_lowercase()))
-                    .filter_map(|(code, _)| meaning(code))
-                    .map(|line| shape.fit(line)),
-            );
-            lines
-        })
-        .collect::<Vec<_>>();
+            line.push_str(&format!(" [codes: {}]", listed.join(", ")));
+            to_explain.extend(found.counts.into_iter().map(|(code, _)| code));
+        }
+        let mut lines = vec![shape.fit(line)];
+        lines.extend(
+            to_explain
+                .iter()
+                .filter(|code| explained.insert(code.to_lowercase()))
+                .take(MOST_PROBLEM_CODES)
+                .filter_map(|code| meaning(code))
+                .map(|line| shape.fit(line)),
+        );
+        entries.push(lines);
+    }
     let more = if entries.len() >= top {
         format!(" (the first {top}; --top lists more)")
     } else {
         String::new()
     };
     let section = Section {
-        title: format!("# Problems{more}: count level last_seen file:row | that row"),
+        title: format!("# Problems{more}: count level time file:row | the last such row"),
         entries,
         noun: "problem",
     };
@@ -550,7 +586,13 @@ pub(super) fn summary(
             noun: "error spike",
         },
         Section {
-            title: "# Gaps of a day or more with no rows: from to days".to_string(),
+            title: match view.other_gaps {
+                0 => "# Gaps of a day or more with no rows: from to days".to_string(),
+                more => format!(
+                    "# Gaps of a day or more with no rows (the longest; {more} shorter not \
+                     listed): from to days"
+                ),
+            },
             entries: view
                 .gaps
                 .iter()
