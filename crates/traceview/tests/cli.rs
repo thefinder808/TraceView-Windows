@@ -2781,8 +2781,18 @@ fn agent_rows_say_nothing_twice() {
         1
     );
 
-    let args = ["query", path, "--fold", "--format", "lines"];
-    assert!(size(&agent) < size(&lines_of(&args)));
+    // Past a few rows, it's much smaller than lines.
+    let long = dir.path().join("WUAHandler.log");
+    let words = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"];
+    let rows = words
+        .iter()
+        .flat_map(|a| words.map(|b| sccm_row(&format!("Search {a} for {b}"), 20, 1)))
+        .collect::<String>();
+    std::fs::write(&long, rows).unwrap();
+    let long = long.to_str().unwrap();
+    let as_lines = lines_of(&["query", long, "--format", "lines"]);
+    let as_agent = lines_of(&["query", long, "--format", "agent"]);
+    assert!(size(&as_agent) * 10 < size(&as_lines) * 9, "{as_agent:#?}");
 
     // The rows around a match keep to its group.
     let near = lines_of(&[
@@ -2879,7 +2889,12 @@ fn a_budget_cuts_output_and_says_what_it_left_out() {
     );
 
     // A cut page's next page starts at the first row it left out.
-    let rows = |lines: &[String]| lines.iter().filter(|line| line.contains(" | ")).count();
+    let rows = |lines: &[String]| {
+        lines
+            .iter()
+            .filter(|line| line.contains(" | ") && !line.starts_with('#'))
+            .count()
+    };
     let first = with(&["query", path]);
     assert!(size(&first) <= 1200, "{first:#?}");
     let shown = rows(&first);
