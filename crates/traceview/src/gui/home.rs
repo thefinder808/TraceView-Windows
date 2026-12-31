@@ -425,10 +425,15 @@ impl Home {
     /// Lists a folder's or zip's logs and starts counting their errors,
     /// reading them with `formats` as tabs would.
     pub fn show_folder(&mut self, path: PathBuf, formats: Vec<Arc<CustomFormat>>, waker: &Waker) {
-        let from = self
-            .folder()
-            .filter(|shown| zipped::is_zip(&path) && path.parent() == Some(shown))
-            .map(Path::to_path_buf);
+        // Opening the zip already listed again, as from the recent folders,
+        // still goes back to where it was first opened from.
+        let from = match self.folder() {
+            Some(shown) if shown == path => self.came_from(),
+            Some(shown) if zipped::is_zip(&path) && path.parent() == Some(shown) => {
+                Some(shown.to_path_buf())
+            }
+            _ => None,
+        };
         self.folder = Some(Folder {
             from,
             listing: Some(FolderJob::start(path.clone(), waker)),
