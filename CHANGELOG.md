@@ -12,6 +12,7 @@ Each release's changes, newest first. Versions follow [Semantic Versioning](http
 - Logs opened from Explorer or a shell open as tabs in the TraceView window you already have, rather than each in a window of its own. Opening several at once shares one window too. Tools > Open logs as tabs in one window turns this off. Starting TraceView without a log still opens a new window, and a window running as administrator is kept apart from one that isn't.
 - Find starts from what's on screen. A new search goes to the nearest match below, or the nearest above if there's none below, so searching from the end of a log finds its newest match rather than jumping back to its first. F3 and Shift+F3 still step through every match.
 - A log with a filter, or with rows hidden as noise, no longer sometimes jumps to its top as it opens or filters. It happened when the mouse moved at the wrong moment.
+- On Windows Server 2016, Windows no longer stretches the window at display scales above 100%, which made it blurry. TraceView is still only meant for Windows 10 1809, Server 2019 and later.
 - Indexes of logs of 64 MB or more are rebuilt once, the next time each is opened.
 
 **AI agents**
