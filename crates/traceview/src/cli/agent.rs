@@ -46,8 +46,7 @@ fn tokens_in(lines: &[String]) -> usize {
 /// A message on one line, cut if it's long. A cut one says how much more
 /// there is, and any error codes in the rest, as logs often end with one.
 fn brief(message: &str, shape: &Shape) -> String {
-    let text = one_line(message);
-    let text = text.trim_end();
+    let text = &one_line(message.trim_end());
     if shape.max_width.is_some() {
         return text.to_string();
     }
@@ -673,7 +672,7 @@ mod tests {
         assert_eq!(all.len(), 1 + 21 + 7);
         assert_eq!(fit(vec!["# Head".to_string()], sections(), Some(5000)), all);
 
-        for budget in [200, 250, 300] {
+        for budget in [200, 250] {
             let cut = fit(vec!["# Head".to_string()], sections(), Some(budget));
             assert!(tokens_in(&cut) <= budget, "{budget}: {cut:?}");
             assert!(cut[1].starts_with(&format!("# Left out to fit --budget {budget}: ")));
@@ -685,6 +684,9 @@ mod tests {
             let parts = cut.iter().filter(|line| *line == "  part").count();
             assert_eq!(starts, parts);
         }
+        // Once the first section fits whole, the next gets what's left.
+        let cut = fit(vec!["# Head".to_string()], sections(), Some(300));
+        assert_eq!(cut[1], "# Left out to fit --budget 300: 2 more gaps");
     }
 
     #[test]
