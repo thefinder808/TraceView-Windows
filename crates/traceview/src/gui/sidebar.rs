@@ -144,13 +144,13 @@ impl Sidebar {
             changed = true;
         }
         if let Some(outcome) = self.nearby_job.as_ref().and_then(FolderJob::poll) {
-            self.nearby = outcome.unwrap_or_default();
+            self.nearby = outcome.unwrap_or_default().logs;
             self.nearby_job = None;
             changed = true;
         }
         if let Some(outcome) = self.expanded_job.as_ref().and_then(FolderJob::poll) {
             if let Some((_, logs)) = &mut self.expanded {
-                *logs = outcome.unwrap_or_default();
+                *logs = outcome.unwrap_or_default().logs;
             }
             self.expanded_job = None;
             changed = true;

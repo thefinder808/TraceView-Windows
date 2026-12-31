@@ -45,7 +45,7 @@ To install it, choose Install TraceView... on the start page, or Tools > Install
 - puts `tracevieww.exe` beside it, a small launcher that the Start menu and Explorer open TraceView with, so no console window shows first. [Older Windows](#the-console-window-on-older-windows) says why;
 - adds it to the Start menu, so typing TraceView in Start opens it;
 - adds that folder to your PATH, so `traceview` works in new terminals;
-- lets it open `.log`, `.lo_` and `.evtx` files, then opens Windows' Default apps page at TraceView. Windows doesn't let a program make itself the default, so choose TraceView there for each kind of file it should open. Right-clicking a log, then Open with > Choose another app > TraceView > Always, does the same for one kind.
+- lets it open `.log`, `.lo_` and `.evtx` files, and lists it under Open with for `.zip` files, then opens Windows' Default apps page at TraceView. Windows doesn't let a program make itself the default, so choose TraceView there for each kind of file it should open. Right-clicking a log, then Open with > Choose another app > TraceView > Always, does the same for one kind.
 
 Tools > Uninstall TraceView..., or `traceview setup --remove`, takes it all back.
 
@@ -84,7 +84,7 @@ The start page opens recent logs and folders, and this PC's usual log folders, s
 | Ctrl+A, Ctrl+C | Select all, copy as tab-separated text |
 | Ctrl+Shift+C | Copy only the selected rows' messages |
 | Ctrl+O | Open logs, each in its own tab |
-| Ctrl+Shift+O | Open a folder, such as one of logs copied from another PC. Its logs are listed with their errors and warnings, and a click opens one. Dropping a folder does the same |
+| Ctrl+Shift+O | Open a folder, such as one of logs copied from another PC. Its logs are listed with their errors and warnings, and a click opens one. Dropping a folder does the same. So does dropping a zip of logs, or choosing one with Ctrl+O |
 | Ctrl+Shift+P | Open another PC's logs by its name, such as `PC-1842`, or `PC-1842 updates` for one set of logs |
 | Ctrl+Tab, Ctrl+1-9, Ctrl+W | Switch tabs, close a tab |
 | Ctrl+F, F3, Shift+F3 | Find, and move between matches, as the ▲ and ▼ buttons beside Find do. The × in the box clears it |
@@ -113,6 +113,7 @@ Every shortcut here can be changed, and any command can be given one, in Tools >
 - **Logs TraceView doesn't know** can be taught to it in Tools > Log formats, with a regex whose named groups say where the time, level, component, thread, source and message are.
 - **Layouts:** View > Layout: CMTrace hides everything but the grid and details pane, and Layout: Everything shows every pane. View > Save layout as... names the panes you have open, to switch back to later.
 - **Themes:** View > Edit theme changes any color of the theme in use, with the window recoloring as you type. Editing a built-in theme makes a copy, saved as a small file in the `themes` folder. Copy a file into that folder to share a theme.
+- **Zips of logs:** drop a zip on the window, or choose it in File > Open, and its logs are listed with their errors and warnings, from every folder in it. Each opens in a tab named with its zip, as in `CAS.log (PC1)` for a log in `PC1.zip`. A folder's zips are listed among its logs. Up to 500 logs are listed, the newest, and each can unpack to 1 GiB.
 - **Another PC's logs:** File > Open computer... takes a PC's name and offers its usual log folders, over its `c$` share, and the same sets of logs `--logs` reads, each log in a tab. You need to be an administrator on that PC, as for opening `c$` in Explorer. The start page lists the PCs opened lately.
 - **Tabs or windows:** a log opened from Explorer or a shell opens as a tab in the window you already have. To give each its own window, uncheck Tools > Open logs as tabs in one window. Starting TraceView from the Start menu always opens a new window. A window running as administrator and one that isn't never share logs, as they may not reach the same drives.
 - **Double-clicking `.log` files:** [Installing](#installing) offers TraceView for `.log`, `.lo_` and `.evtx` files and opens Windows' Default apps page to choose it. Tools > Use TraceView for .log files... does just that part, for the installed copy if there is one.
@@ -366,7 +367,7 @@ It only writes:
 
 - its settings and themes, in `%APPDATA%\TraceView` or beside a portable copy. Settings include the last 20 searches in the Filter and Find boxes and the ones you pinned, as plain text, so a portable copy carries them to other PCs. Clear history at the end of each box's list forgets the recent ones. They also include each kind of row you or an AI agent hid as noise, as its message with numbers, codes and IDs left out, which can still name a server or a user;
 - an index cache for logs of 64 MB or more, so they open faster the next time, in `%LOCALAPPDATA%\TraceView\indexes`. It holds row positions, levels and times, never log text, and is capped at 2 GiB;
-- registry entries under `HKEY_CURRENT_USER` that let it open `.log`, `.lo_` and `.evtx` files, only if you install it or choose Tools > Use TraceView for .log files;
+- registry entries under `HKEY_CURRENT_USER` that let it open `.log`, `.lo_` and `.evtx` files, and list it under Open with for `.zip` files, only if you install it or choose Tools > Use TraceView for .log files;
 - a copy of itself in `%LOCALAPPDATA%\Programs\TraceView`, with its launcher, `tracevieww.exe`, beside it, a Start menu shortcut in `%APPDATA%\Microsoft\Windows\Start Menu\Programs`, and that folder on your PATH, only if you install it or set it up for AI agents, which also writes a skill file for each AI agent found, and rewrites it when an update changes it. Updates replace that copy, keeping the one before beside it, as `traceview.exe.1.old`, until a later launch once it's no longer running. The updated copy writes its launcher again, and points the shortcut and file types it made at it;
 - `%LOCALAPPDATA%\TraceView\update-checked`, an empty file whose time says when it last checked for updates;
 - nothing for watching a log, but Windows keeps the notifications it shows, with the matching row's text, in its notification history until they're cleared;

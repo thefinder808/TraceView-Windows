@@ -33,10 +33,29 @@ pub struct Watcher {
     waiting: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
-    thread: std::thread::Thread,
+    /// None for a log that can't change.
+    thread: Option<std::thread::Thread>,
 }
 
 impl Watcher {
+    /// For a log that can't change, such as one in a zip, whose path isn't a
+    /// file to check.
+    pub fn still() -> Self {
+        Self {
+            plans: channel().1,
+            pending: None,
+            waiting: Arc::default(),
+            paused: Arc::default(),
+            stop: Arc::default(),
+            thread: None,
+        }
+    }
+
+    /// Whether new rows are looked for.
+    pub fn is_live(&self) -> bool {
+        self.thread.is_some()
+    }
+
     pub fn start(log: SharedLog, waker: Waker) -> Self {
         let (sender, plans) = channel();
         let waiting = Arc::new(AtomicBool::new(false));
@@ -100,7 +119,7 @@ impl Watcher {
             waiting,
             paused,
             stop,
-            thread: handle.thread().clone(),
+            thread: Some(handle.thread().clone()),
         }
     }
 
@@ -143,7 +162,9 @@ impl Watcher {
 impl Drop for Watcher {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        self.thread.unpark();
+        if let Some(thread) = &self.thread {
+            thread.unpark();
+        }
     }
 }
 

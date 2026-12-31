@@ -3,6 +3,8 @@
 //! folder. A folder can be a slow network share, so everything here runs on
 //! background threads.
 
+use crate::cli::Passed;
+use crate::zipped;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
@@ -280,9 +282,13 @@ pub fn logs_in(folder: &Path) -> io::Result<Vec<LogEntry>> {
 /// The logs directly in a folder that `keep` takes, newest first. The newest
 /// are kept after `keep` chooses, so the logs it wants are never crowded out.
 pub fn logs_in_where(folder: &Path, keep: impl Fn(&Path) -> bool) -> io::Result<Vec<LogEntry>> {
+    files_in_where(folder, |path| is_log(path) && keep(path))
+}
+
+fn files_in_where(folder: &Path, keep: impl Fn(&Path) -> bool) -> io::Result<Vec<LogEntry>> {
     let mut logs: Vec<LogEntry> = std::fs::read_dir(folder)?
         .filter_map(Result::ok)
-        .filter(|entry| is_log(&entry.path()) && keep(&entry.path()))
+        .filter(|entry| keep(&entry.path()))
         .filter_map(|entry| {
             let metadata = entry.metadata().ok().filter(std::fs::Metadata::is_file)?;
             Some(LogEntry {
@@ -329,9 +335,44 @@ impl PlacesJob {
     }
 }
 
-/// Lists a folder's logs in the background.
+/// What a folder or zip holds.
+#[derive(Debug, Default)]
+pub struct Listing {
+    /// Its logs, and a folder's zips, newest first.
+    pub logs: Vec<LogEntry>,
+    /// Logs in a zip that can't be unpacked, such as encrypted ones.
+    pub unreadable: usize,
+}
+
+/// The logs and zips directly in a folder, or the logs anywhere in a zip or
+/// in a folder in one.
+fn list(folder: &Path) -> io::Result<Listing> {
+    let (zip, under) = if zipped::is_zip(folder) && !folder.is_dir() {
+        (folder.to_path_buf(), folder)
+    } else if let Some(inside) = zipped::inside(folder) {
+        (inside.zip, folder)
+    } else {
+        return Ok(Listing {
+            logs: files_in_where(folder, |path| is_log(path) || zipped::is_zip(path))?,
+            unreadable: 0,
+        });
+    };
+    let mut passed = Passed::default();
+    let mut logs: Vec<LogEntry> = zipped::logs_in(&zip, &mut Vec::new(), &mut passed)?
+        .into_iter()
+        .map(|log| log.entry)
+        .filter(|log| log.path.starts_with(under))
+        .collect();
+    logs.truncate(MOST_LOGS_PER_FOLDER);
+    Ok(Listing {
+        logs,
+        unreadable: passed.unreadable.len(),
+    })
+}
+
+/// Lists a folder's or zip's logs in the background.
 pub struct FolderJob {
-    result: Receiver<io::Result<Vec<LogEntry>>>,
+    result: Receiver<io::Result<Listing>>,
 }
 
 impl FolderJob {
@@ -339,13 +380,13 @@ impl FolderJob {
         let (sender, result) = channel();
         let waker = waker.clone();
         std::thread::spawn(move || {
-            let _ = sender.send(logs_in(&folder));
+            let _ = sender.send(list(&folder));
             waker.wake();
         });
         Self { result }
     }
 
-    pub fn poll(&self) -> Option<io::Result<Vec<LogEntry>>> {
+    pub fn poll(&self) -> Option<io::Result<Listing>> {
         match self.result.try_recv() {
             Ok(outcome) => Some(outcome),
             Err(TryRecvError::Empty) => None,
@@ -418,7 +459,7 @@ mod tests {
         }
         std::fs::create_dir(dir.path().join("folder.log")).unwrap();
         let job = FolderJob::start(dir.path().to_path_buf(), &Waker::detached());
-        let logs = wait(|| job.poll()).unwrap();
+        let logs = wait(|| job.poll()).unwrap().logs;
         let names: Vec<_> = logs
             .iter()
             .map(|log| log.path.file_name().unwrap().to_string_lossy().into_owned())

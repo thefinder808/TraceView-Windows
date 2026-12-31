@@ -244,8 +244,10 @@ fn choose(hwnd: HWND) -> Option<Vec<PathBuf>> {
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
         let filters = [
             COMDLG_FILTERSPEC {
-                pszName: w!("Logs and crash dumps (*.log, *.lo_, *.txt, *.evtx, *.dmp)"),
-                pszSpec: w!("*.log;*.lo_;*.txt;*.evtx;*.dmp"),
+                pszName: w!(
+                    "Logs, crash dumps and zips (*.log, *.lo_, *.txt, *.evtx, *.dmp, *.zip)"
+                ),
+                pszSpec: w!("*.log;*.lo_;*.txt;*.evtx;*.dmp;*.zip"),
             },
             COMDLG_FILTERSPEC {
                 pszName: w!("All files (*.*)"),

@@ -1,5 +1,6 @@
 //! Registers TraceView, for this Windows user only, as a program that opens
-//! `.log`, `.lo_` and `.evtx` files, and takes that back. Windows doesn't let a program
+//! `.log`, `.lo_` and `.evtx` files, and is listed under Open with for `.zip`
+//! files, and takes that back. Windows doesn't let a program
 //! make itself the default, so after registering, Windows' Default apps page
 //! opens at TraceView for the person to pick it. Nothing here runs unless
 //! they ask, and it needs no administrator rights: every key is under
@@ -19,6 +20,9 @@ use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 /// The file types TraceView offers to open. `.lo_` is how SCCM names a log
 /// it has rotated, and `.evtx` is a saved Windows event log.
 pub const FILE_TYPES: [&str; 3] = [".log", ".lo_", ".evtx"];
+/// Files TraceView is listed under Open with for, and no more: it isn't
+/// offered as the default for them, as most zips aren't logs.
+pub const OPEN_WITH_ONLY: [&str; 1] = [".zip"];
 const PROG_ID: &str = "TraceView.Log";
 const APP_NAME: &str = "TraceView";
 /// Where everything goes under `HKEY_CURRENT_USER`. Tests use a key of their own.
@@ -95,6 +99,13 @@ fn values(root: &str, exe: &Path) -> Vec<Value> {
             PROG_ID,
         ));
     }
+    for extension in OPEN_WITH_ONLY {
+        list.push(value(
+            format!(r"{classes}\{extension}\OpenWithProgids"),
+            PROG_ID,
+            "",
+        ));
+    }
     list
 }
 
@@ -156,7 +167,7 @@ fn unregister_under(root: &str) -> io::Result<()> {
             &HSTRING::from(format!(r"{classes}\{PROG_ID}")),
         ))?;
         // Only TraceView's value goes: other programs list themselves here too.
-        for extension in FILE_TYPES {
+        for extension in FILE_TYPES.into_iter().chain(OPEN_WITH_ONLY) {
             check_removed(RegDeleteKeyValueW(
                 HKEY_CURRENT_USER,
                 &HSTRING::from(format!(r"{classes}\{extension}\OpenWithProgids")),
@@ -361,6 +372,14 @@ mod tests {
                     && value.name == PROG_ID
             }));
         }
+        // A zip gets the Open with entry, and nothing that could make
+        // TraceView its default.
+        let of_zips: Vec<&str> = values
+            .iter()
+            .filter(|value| value.key.contains(".zip") || value.name == ".zip")
+            .map(|value| value.key.as_str())
+            .collect();
+        assert_eq!(of_zips, [r"Software\Classes\.zip\OpenWithProgids"]);
         let registered = values.iter().find(|value| value.name == APP_NAME).unwrap();
         assert_eq!(registered.data, r"Software\TraceView\Capabilities");
         assert_eq!(program_of(&command.data).as_deref(), Some(exe));

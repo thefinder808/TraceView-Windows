@@ -8,6 +8,7 @@
 
 use super::places::{self, LOG_SETS};
 use super::tab::machine;
+use crate::zipped;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
@@ -151,7 +152,7 @@ fn find_set(drive: &Path, set: usize) -> io::Result<(Vec<PathBuf>, Vec<&'static 
 /// What reaching for a computer found.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Reached {
-    /// What to open, and whether each is a folder.
+    /// What to open, and whether each is a folder or zip.
     pub paths: Vec<(PathBuf, bool)>,
     /// What to say, if anything.
     pub notice: Option<String>,
@@ -190,7 +191,7 @@ impl Reaching {
         }
     }
 
-    /// Finds which paths are folders.
+    /// Finds which paths are folders, or zips, which are listed as folders are.
     pub fn paths(paths: Vec<PathBuf>, beside: Option<usize>, waker: &Waker) -> Self {
         let what = paths
             .iter()
@@ -200,7 +201,7 @@ impl Reaching {
             paths: paths
                 .into_iter()
                 .map(|path| {
-                    let is_folder = path.is_dir();
+                    let is_folder = zipped::is_zip(&path) || path.is_dir();
                     (path, is_folder)
                 })
                 .collect(),

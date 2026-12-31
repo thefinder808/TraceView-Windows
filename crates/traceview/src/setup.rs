@@ -441,7 +441,7 @@ impl Plan {
         if self.purpose == Purpose::Install {
             let types = file_types_text();
             lines.push(if self.file_types {
-                format!("- Let it open {types} files")
+                format!("- Let it open {types} files, and list it under Open with for .zip files")
             } else {
                 format!("- It already opens {types} files")
             });
@@ -738,7 +738,10 @@ impl Removal {
             lines.push("- Take it out of the Start menu".to_string());
         }
         if self.file_types {
-            lines.push(format!("- Stop it opening {} files", file_types_text()));
+            lines.push(format!(
+                "- Stop it opening {} files, and take it off Open with for .zip files",
+                file_types_text()
+            ));
         }
         if self.on_path {
             lines.push(format!("- Take {} off your PATH", self.folder.display()));

@@ -24,11 +24,12 @@ use super::rules_panel::{Part, RulesPanel};
 use super::settings::{self, LayoutSetting, Preset, SearchHistory, Settings, Store};
 use super::shortcut_panel::{Choice, ShortcutPanel};
 use super::sidebar::{self, Sidebar, Target};
-use super::tab::{self, file_name, with_commas, Tab};
+use super::tab::{self, file_name, with_commas, Document, Tab};
 use super::themes::{self, FileTheme};
 use super::themes_panel::{Part as ThemesPart, ThemesPanel, ThemesResponse};
 use crate::setup::{self, Purpose};
 use crate::updates;
+use crate::zipped;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -1845,7 +1846,7 @@ impl Workspace {
         self.tabs.is_empty() || self.home_over_tabs
     }
 
-    /// Lists a folder's logs on the start page, over any open logs.
+    /// Lists a folder's or zip's logs on the start page, over any open logs.
     pub fn open_folder(&mut self, folder: PathBuf) {
         let absolute = std::path::absolute(&folder).unwrap_or(folder);
         self.settings.add_recent_folder(&absolute);
@@ -1867,6 +1868,12 @@ impl Workspace {
             HomeChoice::Open(path) => self.open_paths(vec![path]),
             HomeChoice::Folder(path) => self.open_folder(path),
             HomeChoice::Computer(name) => self.open_palette(Mode::Computer, &name, commands),
+            // A zip opened from a folder goes back to the folder.
+            HomeChoice::Back if self.home_shown() && self.home.came_from().is_some() => {
+                if let Some(folder) = self.home.came_from() {
+                    self.open_folder(folder);
+                }
+            }
             HomeChoice::Back => {
                 // Open logs come back first, then the start page.
                 if self.home_over_tabs || self.tabs.is_empty() {
@@ -1891,8 +1898,8 @@ impl Workspace {
     }
 
     /// Opens files in new tabs, or switches to one that's already open. A
-    /// folder lists its logs on the start page instead. No paths means the Open
-    /// dialog was cancelled.
+    /// folder or zip lists its logs on the start page instead. No paths means
+    /// the Open dialog was cancelled.
     ///
     /// Whether a path is a folder is found in the background for one on
     /// another PC, as a PC that's off can take most of a minute to answer.
@@ -1914,7 +1921,7 @@ impl Workspace {
             .into_iter()
             .map(|path| {
                 // An open log isn't a folder, and may be on another PC.
-                let is_folder = !is_open(&path) && path.is_dir();
+                let is_folder = !is_open(&path) && (zipped::is_zip(&path) || path.is_dir());
                 (path, is_folder)
             })
             .collect();
@@ -5189,7 +5196,9 @@ impl Workspace {
                 TabLabel {
                     title,
                     suffix,
-                    live: tab.following && !tab.is_paused() && tab.document().is_some(),
+                    live: tab.following
+                        && !tab.is_paused()
+                        && tab.document().is_some_and(Document::is_live),
                 }
             })
             .collect()
@@ -5927,6 +5936,106 @@ mod tests {
         );
         assert!(!workspace.home_shown());
         assert_eq!(workspace.home.folder(), None);
+    }
+
+    #[test]
+    fn a_zip_lists_its_logs_as_a_folder_does_and_opens_them_as_tabs() {
+        let _copies = crate::events::COPIES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = tempfile::tempdir().unwrap();
+        log_file(&dir, "app.log", 20);
+        let error = "2026-01-01 10:00:00 host a[1]: ERROR: one\n";
+        let fine = "2026-01-01 10:00:00 host a[1]: ok\n";
+        let zip = zipped::tests::write_zip(
+            dir.path(),
+            "PC1.zip",
+            &[
+                ("CCM/Logs/CAS.log", error),
+                ("CCM/Logs/execmgr.log", fine),
+                ("Office/CAS.log", fine),
+                ("notes.md", "not a log\n"),
+            ],
+        );
+        let mut workspace = workspace();
+        let mut commands = Commands::default();
+
+        // Its folder lists it among the logs, and doesn't count it as one.
+        workspace.open_paths(vec![dir.path().to_path_buf()]);
+        settle(&mut workspace, |workspace| {
+            let subtitle = workspace.home.subtitle();
+            subtitle.ends_with("1 log: 1 with errors, 0 with warnings only, 0 clean · 1 zip")
+        });
+        let choice = home_entry(&workspace, "PC1.zip").unwrap();
+        assert_eq!(choice, HomeChoice::Folder(zip.clone()));
+
+        // Dropping it does the same as choosing it.
+        workspace.open_paths(vec![zip.clone()]);
+        assert!(workspace.home_shown());
+        settle(&mut workspace, |workspace| {
+            let subtitle = workspace.home.subtitle();
+            subtitle.ends_with("3 logs: 1 with errors, 0 with warnings only, 2 clean")
+        });
+        assert_eq!(workspace.home.title(), "PC1.zip");
+        // Logs of one name are told apart by their folders in the zip.
+        assert!(home_entry(&workspace, r"CAS.log · Office").is_some());
+        let choice = home_entry(&workspace, r"CAS.log · CCM\Logs").unwrap();
+        workspace.home_chose(choice, &mut commands);
+        settle(&mut workspace, |workspace| {
+            workspace
+                .active_tab()
+                .is_some_and(|tab| tab.document().is_some())
+        });
+        assert_eq!(workspace.tab_titles(), ["CAS.log (PC1)"]);
+        let log = zip.join(r"CCM\Logs\CAS.log");
+        assert_eq!(
+            workspace.active_tab().unwrap().paths,
+            std::slice::from_ref(&log)
+        );
+        // It can't change, so it isn't followed, or taken as removed.
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        settle(&mut workspace, |_| true);
+        let status = workspace.active_tab().unwrap().status();
+        assert!(status.starts_with("1 rows"), "{status}");
+        assert!(!status.contains("Following"), "{status}");
+        assert_eq!(workspace.tabs[0].total_rows(), 1);
+
+        // It opens again from the recent logs, and merges with other logs.
+        workspace.run_command(command::CLOSE_TAB, &mut commands);
+        assert!(workspace.settings().recent[0].ends_with(r"PC1.zip\CCM\Logs\CAS.log"));
+        workspace.open_paths(vec![log, dir.path().join("app.log")]);
+        settle(&mut workspace, |workspace| {
+            workspace.tabs.iter().all(|tab| tab.document().is_some())
+        });
+        workspace.merge_open_logs();
+        settle(&mut workspace, |workspace| {
+            workspace.tabs[2].document().is_some()
+        });
+        assert_eq!(workspace.tabs[2].total_rows(), 21);
+
+        // Back goes to the folder it was opened from, then to the logs.
+        workspace.open_folder(zip);
+        workspace.home_chose(HomeChoice::Back, &mut commands);
+        assert_eq!(workspace.home.folder(), Some(dir.path()));
+        assert!(workspace.home_shown());
+        workspace.home_chose(HomeChoice::Back, &mut commands);
+        assert!(!workspace.home_shown());
+    }
+
+    #[test]
+    fn a_broken_zip_or_a_log_gone_from_one_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip = dir.path().join("broken.zip");
+        std::fs::write(&zip, "not a zip").unwrap();
+        let mut workspace = workspace();
+        workspace.open_paths(vec![zip]);
+        settle(&mut workspace, |workspace| {
+            workspace.home.subtitle().contains("couldn't list it")
+        });
+        workspace.open_paths(vec![dir.path().join(r"gone.zip\CAS.log")]);
+        settle(&mut workspace, |workspace| {
+            workspace.tabs[0].status().starts_with("Couldn't open")
+        });
     }
 
     #[test]

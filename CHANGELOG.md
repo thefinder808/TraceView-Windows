@@ -4,6 +4,9 @@ Each release's changes, newest first. Versions follow [Semantic Versioning](http
 
 ## Unreleased
 
+- Zips of logs open in the window. Drop one on it, or choose it in File > Open, and its logs are listed as a folder's are, from every folder in the zip, with their errors and warnings counted. Each one you choose opens in a tab, named with its zip, as in `CAS.log (PC1)` for a log in `PC1.zip`, so the same log from several PCs is easy to tell apart. Filters, Find, bookmarks and merging work as for any log. Nothing is unzipped beside the zip, and encrypted logs aren't read.
+- A folder's zips are listed among its logs, so a share of zips from many PCs can be browsed from one page. Back, or Escape, goes from a zip to the folder it was opened from.
+- Installing also lists TraceView under Open with for `.zip` files. It doesn't change what opens them when you double-click, unless you choose TraceView there. A copy that's already installed is listed the first time it runs after updating.
 - On Windows 10, Windows Server 2022 and earlier, and Windows 11 before 24H2, a console window no longer shows for a moment when the installed TraceView starts from the Start menu, or opens a log from Explorer. Those versions of Windows open one for any program that also has a command line, before TraceView can stop them. Installing now puts a small launcher, `tracevieww.exe`, beside `traceview.exe`, which the Start menu and Explorer open instead. A copy that's already installed gets it the first time it runs after updating, with nothing to do. `traceview.exe` and its command line haven't changed, it's still the one file to download and copy, and double-clicking that file itself on those versions of Windows still shows the console for a moment. If you pinned TraceView to the taskbar before this version, unpin it and pin it again, so the pin opens it the new way too.
 
 ## 0.21.0
