@@ -76,7 +76,10 @@ foreach ($size in @(@('1200x760', 8), @('1920x1050', 8))) {
 
 # Leave the shipping build in place, not the benchmark build.
 cargo build --release -p traceview 2>&1 | Where-Object { $_ -match '^error' }
-Check 'EXE size' ((Get-Item $exe).Length / 1MB) 5 'MB'
+# A tripwire for a sudden jump, such as a large crate pulled in by accident,
+# not a target: each release's features add to it. A release's EXE is about
+# 0.25 MB more than this build, as it carries the launcher.
+Check 'EXE size' ((Get-Item $exe).Length / 1MB) 8 'MB'
 
 ''
 if ($script:failures -gt 0) {
