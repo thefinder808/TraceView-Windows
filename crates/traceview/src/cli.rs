@@ -6,6 +6,7 @@
 //! and summarized as a list of logs with the worst problems across them.
 
 mod agent;
+mod compare;
 mod coverage;
 
 use self::coverage::Extent;
@@ -39,6 +40,7 @@ Usage:
   traceview summarize <log or folder>... [options]
   traceview trace <id> <log or folder>... [options]
   traceview inventory <log or folder>... [options]
+  traceview compare <problem PC> <healthy PC> [options]
   traceview lookup <code>
   traceview noise list | add <log> <template> | remove <log> <template>
   traceview install [--yes]
@@ -196,6 +198,14 @@ Inventory lists the logs there are, newest first, with how many rows each has
 and the times they cover, and says what's missing: logs --logs asked for that
 aren't there, empty ones, ones that couldn't be read, and files of other kinds.
 It takes the options for choosing logs, --format, --no-header and --max-width.
+
+Compare takes two folders, zips or logs: a PC with a problem, then a healthy
+one. Most warnings and errors turn up on healthy PCs too, so it leaves out the
+ones both have and lists those only the first has, those with error codes only
+it has, and those it logs far more often. It takes summarize's options for
+choosing logs and rows, --top, for how many of each to list, and --format.
+Subfolders are always read. With --last, each PC counts back from its own
+newest entry.
 
 Noise lists hide kinds of row, by log name, as the viewer's Hide rows like
 this does, and --hide-noise leaves them out of query, trace and summarize.
@@ -438,6 +448,8 @@ enum Command {
     Trace(Common, String, Query, Shape),
     Summarize(Common, usize, Query, Shape),
     Inventory(Common, Shape),
+    /// The first path is the PC with the problem, the second the healthy one.
+    Compare(Common, usize, Query, Shape),
     Lookup(String, bool),
     Noise(NoiseAction, Form, bool),
     Setup(SetupAction),
@@ -551,7 +563,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
         "noise" => return parse_noise(args),
         "setup" => return parse_setup(args),
         "install" => return parse_install(args),
-        "query" | "summarize" | "trace" | "inventory" => {}
+        "query" | "summarize" | "trace" | "inventory" | "compare" => {}
         other => return Err(format!("unknown command \"{other}\"")),
     }
 
@@ -569,8 +581,9 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let is_trace = command == "trace";
     let is_query = command == "query" || is_trace;
     let is_summary = command == "summarize";
+    let is_compare = command == "compare";
     // An inventory reads no rows, so it takes no options about them.
-    let reads_rows = is_query || is_summary;
+    let reads_rows = is_query || is_summary || is_compare;
 
     while let Some(arg) = args.next() {
         let mut value = |flag: &str| args.next().ok_or_else(|| format!("{flag} needs a value"));
@@ -595,7 +608,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             }
             "--exclude" if reads_rows => query.exclude.push(value(&arg)?),
             "--count-by" if is_query => shape.count_by = Some(parse_count_by(&value(&arg)?)?),
-            "--top" if is_summary => top = parse_number("--top", &value("--top")?)?,
+            "--top" if is_summary || is_compare => top = parse_number("--top", &value("--top")?)?,
             "--format" => shape.form = parse_form(&value(&arg)?)?,
             "--max-width" => {
                 let width = parse_number(&arg, &value(&arg)?)?;
@@ -624,7 +637,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
                     return Err(format!("--context is at most {MOST_CONTEXT}"));
                 }
             }
-            "--no-header" if !is_summary => shape.header = false,
+            "--no-header" if !is_summary && !is_compare => shape.header = false,
             "--fields" if is_query => shape.fields = Some(parse_fields(&value(&arg)?)?),
             "--text" | "--regex" if is_query => {
                 let given = value(&arg)?;
@@ -749,6 +762,15 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
                 .to_string(),
         );
     }
+    if is_compare && paths.len() != 2 {
+        return Err(
+            "compare needs two folders, zips or logs: the PC with the problem, then a healthy one"
+                .to_string(),
+        );
+    }
+    if is_compare && scope.with_history {
+        return Err("compare can't take --with-history".to_string());
+    }
     let common = Common {
         paths,
         scope,
@@ -761,6 +783,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
         Command::Trace(common, id, query, shape)
     } else if is_query {
         Command::Query(common, query, shape, unless_followed_by)
+    } else if is_compare {
+        Command::Compare(common, top, query, shape)
     } else if !is_summary {
         Command::Inventory(common, shape)
     } else {
@@ -4650,6 +4674,9 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
         Command::Summarize(common, top, range, shape) => {
             run_summarize(&common, top, &range, &shape)
         }
+        Command::Compare(common, top, request, shape) => {
+            compare::run_compare(&common, top, &request, &shape)
+        }
         Command::Inventory(common, shape) => coverage::run_inventory(&common, &shape),
         Command::Lookup(text, pretty) => run_lookup(&text, pretty),
         Command::Noise(action, form, pretty) => run_noise(&action, form, pretty),
@@ -4752,6 +4779,7 @@ pub fn is_command(arg: &str) -> bool {
             | "summarize"
             | "trace"
             | "inventory"
+            | "compare"
             | "lookup"
             | "noise"
             | "setup"

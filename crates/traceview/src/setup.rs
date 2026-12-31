@@ -217,7 +217,12 @@ subfolders, such as one folder per PC. There's no need to unzip it first.
 7. For logs from many PCs, one subfolder or zip per PC, run \
 `traceview summarize <folder> --machines --format lines`. It counts each problem by how many PCs \
 have it, so the most widespread come first. Add --rare to see the ones on the fewest PCs first.
-8. Add --hide-noise to query, trace or summarize to leave out the kinds of row hidden as noise, \
+8. When a healthy PC's logs are there too, run \
+`traceview compare <problem PC> <healthy PC> --format agent`, with a folder or zip for each. It \
+leaves out the problems both have, and lists those only the first has, with error codes only it \
+has, or logged far more often. A healthy PC with the same Windows, ConfigMgr and app versions \
+compares best. A difference is a lead, not proof of the cause.
+9. Add --hide-noise to query, trace or summarize to leave out the kinds of row hidden as noise, \
 once some are, which `traceview noise list` shows. A summary says how many rows it left out. To \
 hide a kind yourself, run `traceview noise add <log> \"<template>\"`, with the log's name, such as \
 WUAHandler, and the template exactly as query --count-by template prints it. When \
