@@ -1926,6 +1926,8 @@ impl Workspace {
                 self.reaching.push(reaching);
                 continue;
             };
+            // What was said about an earlier PC would seem to be about this one.
+            self.notice = None;
             if !reached.paths.is_empty() {
                 self.open_known(reached.paths, reaching.beside);
             }
@@ -3976,10 +3978,10 @@ impl Workspace {
                 // Logs still being looked for on another PC would open over
                 // these.
                 self.reaching.retain(|reaching| !reaching.is_set);
+                self.notice = None;
                 match offer {
                     Offer::Folder(folder) => self.open_folder(folder),
                     Offer::Set(set) => {
-                        self.notice = None;
                         self.reaching.push(Reaching::set(&name, set, &waker));
                     }
                 }
@@ -7787,12 +7789,14 @@ mod tests {
         let mut workspace = workspace();
         let mut commands = Commands::default();
         let folder = PathBuf::from(r"\\pc.invalid\c$\Windows\CCM\Logs");
+        workspace.notice = Some("another PC has none of the apps logs".to_string());
         workspace.perform(
             Action::OnComputer("pc.invalid".to_string(), Offer::Folder(folder.clone())),
             &mut commands,
         );
         assert_eq!(workspace.home.folder(), Some(folder.as_path()));
         assert_eq!(workspace.settings.recent_computers, ["pc.invalid"]);
+        assert_eq!(workspace.notice, None, "that was about another PC");
         workspace.run_command(command::OPEN_COMPUTER, &mut commands);
         let palette = workspace.palette.as_ref().unwrap();
         assert_eq!(
